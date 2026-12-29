@@ -11,7 +11,7 @@
 
 **免费 AI 额度，大桥全接上。** 官网：<https://bigbridge.szb123.com>
 
-> 🚧 开发中（0.1.0 雏形）。能用，但还没有正式发布，数据格式以后可能会变。
+> 早期版本，还在继续完善。遇到问题请[提 issue](https://github.com/DaBinBinah/bigbridge/issues)，别把 Key 贴进去。
 
 很多 AI 平台都送免费额度，但每个平台地址不同、模型名不同、额度还会用完。
 大桥在你的电脑上开一个本地地址，把这些平台和 Key 都接在后面。别的软件只填这一个地址，哪把 Key 限流了、用完了，大桥自动换下一把。
@@ -31,7 +31,7 @@
 
 ## 安装
 
-还没有公开的下载，目前需要自己打包（见下面“自己编译”）。打包好以后：
+到官网下载：<https://bigbridge.szb123.com/download>。请只从官网下载，别人转发的安装包可能被改过。
 
 - **Mac**：打开 `.dmg`，把 BigBridge 拖进“应用程序”。苹果芯片和 Intel 芯片用同一个包，需要 macOS 13 或更新。没有苹果签名，第一次打开会被拦住，要到“系统设置 → 隐私与安全性”里点“仍要打开”。
 - **Windows**：双击 `BigBridge_…_x64-setup.exe`。没有微软签名，出现蓝色提示时点“更多信息 → 仍要运行”。
@@ -138,7 +138,7 @@ pnpm check && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
    (umask 077; mkdir -p ~/bigbridge-key; ./node_modules/.bin/tauri signer generate -w ~/bigbridge-key/bigbridge.key)
    ```
 
-2. 把 R2 的下载网址填进 `release.config.json`。
+2. 安装包放在 Cloudflare R2，下载网址写在 `release.config.json`。
 3. 改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处一样），在 `docs/更新说明.md` 写上这次更新了什么。
 4. 运行 `npm run release`，文件都在 `release/`。要带上 Windows 安装包就用 `npm run release -- --win 安装包的位置`。脚本不会上传，照它最后列出的顺序传。
 

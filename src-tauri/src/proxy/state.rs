@@ -8,12 +8,12 @@ use rusqlite::Connection;
 use super::breaker::{BreakerRegistry, InboundKind};
 use super::failure::Kind;
 use super::select::{self, Candidate, Last};
-use super::talk::Talks;
+use super::stop::{self, Stop};
 use crate::error::{AppError, AppResult};
+use crate::store::choice::{self, Only};
 use crate::store::config::{self, Settings};
-use crate::store::pin::Pin;
 use crate::store::records::{self, RequestRecord};
-use crate::store::{keys, model_list, pin, platforms, tokens, DbPool};
+use crate::store::{keys, model_list, platforms, tokens, DbPool};
 
 pub struct ProxyState {
     pub pool: DbPool,
@@ -23,8 +23,6 @@ pub struct ProxyState {
     client: RwLock<reqwest::Client>,
     /// 轮流时用：上次试的是哪把
     pub last_tried: Mutex<Last>,
-    /// 每段对话用的是哪把
-    pub talks: Mutex<Talks>,
     /// 上次成功的是哪把（界面显示“正在用”）
     last_ok: Mutex<Option<i64>>,
     header_timeout: Mutex<Option<Duration>>,
@@ -59,7 +57,6 @@ impl ProxyState {
             notify,
             breakers: BreakerRegistry::new(),
             last_tried: Mutex::default(),
-            talks: Mutex::default(),
             last_ok: Mutex::new(None),
             header_timeout: Mutex::new(None),
             model_job: Default::default(),
@@ -86,35 +83,43 @@ impl ProxyState {
         *self.header_timeout.lock().unwrap() = Some(d);
     }
 
-    /// 按现在的指定和设置排先后。指定的那个刚过期时顺便取消。`same` 是这段对话上次用的那把。
-    pub fn order(&self, c: &Connection, list: Vec<Candidate>, same: Option<i64>) -> AppResult<Vec<Candidate>> {
-        if pin::check(c)? {
-            self.changed();
-        }
-        let strategy = config::settings(c)?.strategy;
-        Ok(select::order(list, &strategy, &self.last_tried.lock().unwrap(), pin::get(c)?, same))
+    /// 按现在的用法排先后。
+    pub fn order(&self, c: &Connection, list: Vec<Candidate>) -> AppResult<Vec<Candidate>> {
+        Ok(select::order(list, &choice::strategy(c)?, &self.last_tried.lock().unwrap()))
     }
 
-    /// 点了“先用这个”，或者取消。
-    pub fn pin(&self, to: Option<Pin>) -> AppResult<()> {
-        pin::set(&*self.pool.get()?, to)?;
-        // “正在用”马上换成接下来会用的那把
-        *self.last_ok.lock().unwrap() = None;
+    /// 换一种用法。切到单独用时，选中现在正在用的平台。
+    pub fn set_strategy(&self, to: &str) -> AppResult<()> {
+        let using = self.current()?.map(|x| x.platform.id);
+        choice::set(&*self.pool.get()?, to, using)?;
         self.changed();
         Ok(())
     }
 
-    /// 正在用哪把：上次成功且现在还能用的；没有就是接下来会用的那把。
+    /// 单独用时，换成只用这个平台或这把 Key。
+    pub fn choose(&self, to: Only) -> AppResult<()> {
+        choice::choose(&*self.pool.get()?, to)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// 单独用的那个停了没有。
+    pub fn stopped(&self) -> AppResult<Option<Stop>> {
+        stop::now(self, &*self.pool.get()?)
+    }
+
+    /// 正在用哪把。轮流用时是上次成功且现在还能用的；快到期的，和另外两种用法，看接下来会用谁。
     pub fn current(&self) -> AppResult<Option<Candidate>> {
         let c = self.pool.get()?;
         let now = crate::store::now_ms();
         let usable: Vec<Candidate> = self
-            .order(&c, select::load(&c)?, None)?
+            .order(&c, select::load(&c)?)?
             .into_iter()
             .filter(|x| x.key.usable(now) && self.breakers.remaining(x.platform.id, Instant::now()).is_zero())
             .collect();
-        let last = *self.last_ok.lock().unwrap();
-        Ok(usable.iter().find(|x| Some(x.key.id) == last).or(usable.first()).cloned())
+        let Some(first) = usable.first() else { return Ok(None) };
+        let last = if choice::strategy(&c)? == "rotate" { *self.last_ok.lock().unwrap() } else { None };
+        Ok(Some(usable.iter().find(|x| Some(x.key.id) == last && x.soon == first.soon).unwrap_or(first).clone()))
     }
 
     /// 平台正常回答了。

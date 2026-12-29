@@ -24,7 +24,7 @@ pub struct Settings {
     pub language: String,
     /// system | light | dark
     pub theme: String,
-    /// rotate（轮着用）| drain（用完再换）
+    /// rotate（轮流用）| drain（用完再换）| one（单独用），改它用 choice::set
     pub strategy: String,
 }
 
@@ -38,7 +38,6 @@ pub struct SettingsPatch {
     pub proxy_url: Option<String>,
     pub language: Option<String>,
     pub theme: Option<String>,
-    pub strategy: Option<String>,
 }
 
 pub fn get_value(c: &Connection, key: &str) -> AppResult<Option<String>> {
@@ -68,7 +67,7 @@ pub fn settings(c: &Connection) -> AppResult<Settings> {
         proxy_url: get("proxyUrl")?.unwrap_or_default(),
         language: one_of(get("language")?, &["zh", "en"]),
         theme: one_of(get("theme")?, &["system", "light", "dark"]),
-        strategy: one_of(get("strategy")?, &["rotate", "drain"]),
+        strategy: super::choice::strategy(c)?,
     })
 }
 
@@ -99,7 +98,6 @@ pub fn save_settings(c: &Connection, p: &SettingsPatch) -> AppResult<Settings> {
         ("proxyEnabled", if url == Some("") { Some(bit(false)) } else { p.proxy_enabled.map(bit) }),
         ("language", p.language.clone()),
         ("theme", p.theme.clone()),
-        ("strategy", p.strategy.clone()),
     ];
     for (k, v) in pairs {
         if let Some(v) = v {

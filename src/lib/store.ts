@@ -73,6 +73,18 @@ export function useLive() {
   }, []);
 }
 
+/** 有 Key 休息到点时重新读一遍：正在用谁会自己变，停下的会接着用。 */
+export function useBackInTime() {
+  const data = useStore((s) => s.data);
+  useEffect(() => {
+    const at = (data?.platforms ?? []).flatMap((p) => [p.restUntil, ...p.keys.map((k) => k.cooldownUntil)]).filter((x) => x !== null && x > Date.now()) as number[];
+    if (!at.length) return;
+    // 太久的先不管，那时数据早就重新读过了
+    const id = setTimeout(() => void refresh(), Math.min(Math.min(...at) - Date.now() + 100, 3_600_000));
+    return () => clearTimeout(id);
+  }, [data]);
+}
+
 /** 界面都在数据读到后才画，所以这里一定有值。 */
 export const useData = () => useStore((s) => s.data!);
 export const useLang = () => useStore((s) => s.data?.settings.language ?? "zh");

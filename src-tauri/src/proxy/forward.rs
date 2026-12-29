@@ -17,13 +17,13 @@ use super::failure::{self, Kind};
 use super::select::{self, Candidate};
 use super::state::Rec;
 pub use super::state::{build_client, ProxyState};
+use super::stop;
 use super::stream::{self, Broken, Ending, Mode, Opened};
-use super::talk;
 use super::tokens::{self, Meter};
 use super::upstream_url::join_upstream_url;
 use crate::error::{msg, AppResult};
 use crate::store::records::SwitchStep;
-use crate::store::{config, keys, now_ms, platforms};
+use crate::store::{choice, config, keys, now_ms, platforms};
 use crate::transform::claude_openai::{claude_request_to_openai, openai_response_to_claude};
 use crate::transform::responses_chat::{chat_response_to_responses, responses_request_to_chat, ResponsesStreamConverter};
 use crate::transform::streaming::StreamConverter;
@@ -276,7 +276,7 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let mut rec = Rec::new(st.clone(), if asked.is_empty() { "auto" } else { &asked });
 
-    let (list, local_key) = match prepare(&st) {
+    let (list, local_key, only) = match prepare(&st) {
         Ok(v) => v,
         Err(e) => {
             rec.r.result = "unavailable".into();
@@ -286,11 +286,9 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     let total = list.len();
     let fits: Vec<Candidate> = list.into_iter().filter(|x| api.fits(x.platform.is_claude())).collect();
     let fit_count = fits.len();
-    let talk = talk::read(&body);
-    let same = st.talks.lock().unwrap().key_of(talk, Instant::now());
     // 先挑出有这个模型的，再在它们里面排先后
     let able = fits.into_iter().filter(|x| select::model_for(&x.platform, &asked).is_some()).collect();
-    let sorted = match st.pool.get().map_err(Into::into).and_then(|c| st.order(&c, able, same)) {
+    let sorted = match st.pool.get().map_err(Into::into).and_then(|c| st.order(&c, able)) {
         Ok(v) => v,
         Err(e) => {
             rec.r.result = "unavailable".into();
@@ -300,7 +298,19 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     let plan: Vec<(Candidate, String)> =
         sorted.into_iter().filter_map(|x| select::model_for(&x.platform, &asked).map(|m| (x, m))).collect();
     if plan.is_empty() {
-        let (status, text) = if total == 0 {
+        let stopped = only.as_ref().and_then(|_| st.stopped().ok().flatten());
+        let (status, text) = if let (Some(s), true) = (&stopped, total == 0) {
+            (503, s.say())
+        } else if let Some(n) = only.as_ref().filter(|_| total > 0) {
+            let why = stop::WHY;
+            if fit_count == 0 {
+                (503, format!("{n} 是 Claude 格式，只能给用 Claude 接口（/v1/messages）的软件用。{why}"))
+            } else if select::is_auto(&asked) {
+                (503, format!("{n} 还没有选默认模型，请在大桥里点开它选一个。{why}"))
+            } else {
+                (404, format!("{n} 没有模型“{asked}”。{why}"))
+            }
+        } else if total == 0 {
             (503, "还没有可用的 Key，请先在大桥里放一把 Key，并确认开关是打开的".to_string())
         } else if fit_count == 0 {
             (503, "现有平台都是 Claude 格式，只能给用 Claude 接口（/v1/messages）的软件用".to_string())
@@ -323,10 +333,7 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
             continue;
         }
         let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
-        // 接着聊的不算轮了一次，新对话才接着往下轮
-        if same != Some(x.key.id) {
-            st.last_tried.lock().unwrap().set(x.key.id);
-        }
+        st.last_tried.lock().unwrap().set(x.key.id);
         rec.r.platform = x.platform.name.clone();
         rec.r.key_label = x.key.label.clone();
         rec.r.actual_model = model.clone();
@@ -341,7 +348,6 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
         let fail = match result {
             Ok(reply) => {
                 st.succeeded(x, model, started, api.kind(), permit.hand_over());
-                st.talks.lock().unwrap().set(talk, x.key.id, Instant::now());
                 let hide_usage = body.pointer("/stream_options/include_usage").and_then(Value::as_bool) != Some(true);
                 return deliver(&st, stop, api, x.clone(), model.clone(), reply, Meter::new(&out), hide_usage, rec);
             }
@@ -364,7 +370,10 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     if failures.is_empty() {
         rec.r.result = "unavailable".into();
     }
-    let (status, text, wait) = explain(&st, &plan, &failures);
+    let (status, text, wait) = match &only {
+        Some(name) => explain_one(&st, name, &failures),
+        None => explain(&st, &plan, &failures),
+    };
     rec.r.status_code = Some(status);
     let mut r = error_reply(status, &text);
     if let Some(s) = wait {
@@ -373,9 +382,11 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     r
 }
 
-fn prepare(st: &ProxyState) -> AppResult<(Vec<Candidate>, String)> {
+/// 可以用的 Key、大桥自己的 Key，以及单独用时选中的叫什么。
+fn prepare(st: &ProxyState) -> AppResult<(Vec<Candidate>, String, Option<String>)> {
     let c = st.pool.get()?;
-    Ok((select::load(&c)?, config::local_key(&c)?))
+    let only = choice::only(&c)?.map(|x| choice::name(&c, x)).transpose()?;
+    Ok((select::load(&c)?, config::local_key(&c)?, only))
 }
 
 fn note_expired(st: &ProxyState, plan: &[(Candidate, String)]) -> Vec<SwitchStep> {
@@ -510,6 +521,28 @@ fn explain(st: &ProxyState, plan: &[(Candidate, String)], failures: &[(SwitchSte
     }
     let why: Vec<String> = failures.iter().map(|(s, k)| format!("{} {}：{}", s.platform, s.key_label, reason_zh(*k))).collect();
     (503, format!("试过的平台都没有成功（{}）", why.join("；")), None)
+}
+
+/// 单独用的那个没成功：说清楚它怎么了，以及为什么没有换别的。
+fn explain_one(st: &ProxyState, name: &str, failures: &[(SwitchStep, Kind)]) -> (u16, String, Option<u64>) {
+    if let Ok(Some(s)) = st.stopped() {
+        let wait = s.until.map(|t| ((t - now_ms()).max(1) as u64).div_ceil(1000));
+        return (503, s.say(), wait);
+    }
+    let Some((_, k)) = failures.last() else {
+        return (503, format!("{name} 正在恢复，请过几秒再试。{}", stop::WHY), Some(3));
+    };
+    let what = match k {
+        Kind::RateLimit { .. } => " 请求太多",
+        Kind::Quota { .. } => " 用完了",
+        Kind::Invalid => " 的 Key 失效了",
+        Kind::Forbidden => " 拒绝了请求",
+        Kind::ModelMissing => " 没有这个模型，请在大桥里检查它的默认模型",
+        Kind::Timeout => " 太久没有回应",
+        Kind::Network => " 连不上",
+        Kind::Server | Kind::BadRequest => " 出错了",
+    };
+    (if *k == Kind::ModelMissing { 404 } else { 503 }, format!("{name}{what}。{}", stop::WHY), None)
 }
 
 fn reason_zh(k: Kind) -> &'static str {

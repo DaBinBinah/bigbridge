@@ -2,7 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import logo from "@/assets/logo.svg";
-import { Button, Card, cn, Confirm, CopyButton, Input, Segmented, Select, Switch } from "@/components/ui";
+import { Button, Card, cn, Confirm, CopyButton, Input, Select, Switch } from "@/components/ui";
 import { api } from "@/lib/api";
 import { refresh, run, useData, useT } from "@/lib/store";
 
@@ -19,7 +19,7 @@ interface Props {
 export function SettingsPage({ advanced, setAdvanced, onAbout, onUpdate }: Props) {
   const t = useT();
   const { settings: s, localKey, version } = useData();
-  const save = (patch: Partial<typeof s>) => run(() => api.saveSettings(patch));
+  const save = (patch: Parameters<typeof api.saveSettings>[0]) => run(() => api.saveSettings(patch));
   const [auto, setAuto] = useState<boolean | null>(null);
   useEffect(() => void api.getAutostart().then(setAuto), []);
   // 展开后滚到看得见的地方
@@ -34,17 +34,6 @@ export function SettingsPage({ advanced, setAdvanced, onAbout, onUpdate }: Props
         <div className="shrink-0">
           <h2 className="mb-1.5 ml-0.5 text-xs text-sub">{t("common")}</h2>
           <Card>
-            <Item label={t("howToUse")} hint={t("howToUseHint")}>
-              <Segmented
-                label={t("howToUse")}
-                value={s.strategy}
-                onChange={(strategy) => save({ strategy })}
-                options={[
-                  ["rotate", t("rotate")],
-                  ["drain", t("drain")],
-                ]}
-              />
-            </Item>
             <Item label={t("remind")} hint={t("remindHint")}>
               <Switch aria-label={t("remind")} checked={s.remindExpiry} onCheckedChange={(remindExpiry) => save({ remindExpiry })} />
             </Item>

@@ -7,13 +7,13 @@ import { expiryView, fromText, saveText, type Validity } from "@/lib/expiry";
 import { pickKeys } from "@/lib/flow";
 import { reasonText } from "@/lib/i18n";
 import { parsePaste } from "@/lib/parse";
-import { host, howLong, keyExpired, keyLook, restLeft } from "@/lib/status";
+import { canUseKey, host, howLong, keyExpired, keyLook, restLeft } from "@/lib/status";
 import { run, useData, useLang, useT } from "@/lib/store";
 import type { KeyView, Platform } from "@/lib/types";
 import { ExpiryEditor } from "./ExpiryEditor";
 import { TrashIcon } from "./icons";
 import { Models } from "./Models";
-import { PinButton } from "./PinButton";
+import { TagButton } from "./Tag";
 import { Button, Card, Confirm, ExpiryText, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
 
 /** 右侧抽屉：一个平台的 Key 和模型。 */
@@ -46,7 +46,6 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
                 ))}
               </div>
             </div>
-            <PinButton p={p} now={now} />
             <Switch aria-label={t("togglePlatform", { name: p.name })} checked={p.enabled} onCheckedChange={(enabled) => run(() => api.updatePlatform(p.id, { enabled }))} />
             <Dialog.Close aria-label={t("close")} className="py-2 pl-1.5 text-sub hover:text-text">
               <X size={17} strokeWidth={1.8} />
@@ -99,7 +98,9 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
 function KeyRow({ p, k, now }: { p: Platform; k: KeyView; now: number }) {
   const t = useT();
   const lang = useLang();
-  const using = useData().current?.keyId === k.id;
+  const { current, only: chosen, settings } = useData();
+  const using = current?.keyId === k.id;
+  const only = chosen?.key === k.id;
   const [testing, setTesting] = useState(false);
   const [label, setLabel] = useState<string | null>(null);
   const [editing, setEditing] = useState<"" | "date" | "swap">("");
@@ -164,7 +165,11 @@ function KeyRow({ p, k, now }: { p: Platform; k: KeyView; now: number }) {
               />
             )}
             <span className="shrink-0 font-mono text-xs text-sub">{k.masked}</span>
-            <PinButton p={p} k={k} now={now} />
+            {(only || (settings.strategy === "one" && p.enabled && p.keys.length > 1 && canUseKey(k, now))) && (
+              <TagButton on={only} aria-label={t("onlyKeyOf", { name: k.label })} title={t(only ? "onlyKeyOff" : "onlyKeyHint")} onClick={() => void run(() => api.useOnly(only ? { platform: p.id } : { key: k.id }))}>
+                {t("onlyKey")}
+              </TagButton>
+            )}
           </div>
           <div className="mt-[3px] flex items-center gap-2.5">
             {left && !gone && !dead && k.enabled ? (

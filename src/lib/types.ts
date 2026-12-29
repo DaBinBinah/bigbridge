@@ -40,6 +40,8 @@ export interface Platform {
   keys: KeyView[];
 }
 
+export type Strategy = "rotate" | "drain" | "one";
+
 export interface Settings {
   port: number;
   closeToTray: boolean;
@@ -48,7 +50,8 @@ export interface Settings {
   proxyUrl: string;
   language: "zh" | "en";
   theme: "system" | "light" | "dark";
-  strategy: "rotate" | "drain";
+  /** 轮流用 | 用完再换 | 单独用 */
+  strategy: Strategy;
 }
 
 export interface Totals {
@@ -60,16 +63,19 @@ export interface Totals {
   all: number;
 }
 
-/** “先用这个”指定的平台或 Key，两个里只有一个 */
-export type Pin = { platform: number; key?: undefined } | { key: number; platform?: undefined };
+/** 单独用时选中的平台或 Key，两个里只有一个 */
+export type Only = { platform: number; key?: undefined } | { key: number; platform?: undefined };
 
 export interface Snapshot {
   platforms: Platform[];
   status: { running: boolean; error: string };
   current: { platform: string; keyLabel: string; keyId: number } | null;
-  pinned: Pin | null;
-  /** 指定被自动取消了，看过后清掉 */
-  pinLost: { name: string; reason: "expired" | "off" | "deleted" | "empty" } | null;
+  /** 不是单独用时是 null */
+  only: Only | null;
+  /** 单独用的那个不能用了，已经停下。until 是恢复的时间，要用户自己处理的是 null */
+  stopped: { name: string; reason: "quota" | "rate_limit" | "forbidden" | "error" | "expired" | "invalid" | "off" | "empty"; until: number | null } | null;
+  /** 软件自己改了用法，看过后清掉 */
+  notice: { kind: "moved" | "deleted"; name: string; strategy: Strategy } | null;
   settings: Settings;
   today: { requests: number; switches: number };
   tokens: Totals;

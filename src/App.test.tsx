@@ -22,6 +22,8 @@ let known: Record<string, string>;
 let addModel: (name: string) => string;
 let probe: (i: Probe) => Partial<Outcome>;
 let check: () => Promise<boolean>;
+/** 换顺序时先等它，用来看保存之前界面变了没有 */
+let hold: Promise<void> | null;
 
 const pass = (i: Probe): Outcome => ({ ok: true, apiUrl: i.apiUrl, format: "openai", model: i.models[0] ?? "qwen-plus", models: ["qwen-plus", "qwen-max"], missing: [], ms: 800, reason: "", detail: "" });
 const no = (reason: string, detail = ""): Partial<Outcome> => ({ ok: false, apiUrl: URL1, format: "openai", model: "", models: [], ms: 0, reason, detail });
@@ -35,6 +37,7 @@ beforeEach(() => {
   addModel = () => "ok";
   probe = pass;
   check = async () => false;
+  hold = null;
   reset();
   useStore.setState({ data: null, error: "" });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -44,6 +47,7 @@ beforeEach(() => {
       calls.push([cmd, a]);
       if (fail[cmd]) throw fail[cmd];
       if (cmd === "get_snapshot") return structuredClone(data);
+      if (cmd === "reorder_platforms" && hold) return hold;
       if (cmd === "list_records") return records(Date.now());
       if (cmd === "get_autostart") return false;
       if (cmd === "read_clipboard") return clip;
@@ -147,84 +151,162 @@ it("点开关只改开关，不会打开抽屉；能暂停", async () => {
   await waitFor(() => expect(sent("stop_server")).toHaveLength(1));
 });
 
-// ---------- 先用这个 ----------
+// ---------- Key 怎么用 ----------
 
-const pinCalls = () => sent("pin_first").map((a) => a.target);
+/** 平台那一行里名字旁边的标签和按钮 */
+const marks = (name: string) => {
+  const li = screen.getAllByText(name).map((x) => x.closest("li")).find(Boolean)!;
+  return ["快到期，先用", "第 1 个用", "第 2 个用", "第 3 个用", "第 4 个用", "排到最前", "用这个", "单独用它"].filter((x) => within(li).queryByText(x));
+};
+const SITES = ["智谱 GLM", "硅基流动", "OpenRouter", "Groq", "魔搭 ModelScope"];
+const now = () => Date.now();
+const use = (platform: string, keyLabel: string, keyId: number) => (data.current = { platform, keyLabel, keyId });
+const way = (strategy: Snapshot["settings"]["strategy"]) => (data.settings.strategy = strategy);
+const usedUp = { status: "cooling", reason: "quota", cooldownUntil: Date.now() + 58 * 60_000 } as const;
 
-it("主页：点“先用这个”指定平台，不会打开抽屉；不能用的平台没有这个按钮", async () => {
+it("主页三选一，点了马上保存；设置页不再有这一行", async () => {
   await open();
-  expect(screen.queryByText("一直先用")).toBeNull();
-  await click("先用 智谱 GLM");
-  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 101 }]));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // 休息中的会自己回来，可以指定；过期的和关掉的不行
-  expect(button("先用 OpenRouter")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "先用 Groq" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "先用 魔搭 ModelScope" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "轮流用" })).toBeChecked();
+  expect(screen.getByText("每次换一把，快到期的先用")).toBeInTheDocument();
+  way("drain");
+  tab("用完再换");
+  expect(await screen.findByText("从上往下用，拖动可以换顺序")).toBeInTheDocument();
+  data.only = { platform: 101 };
+  way("one");
+  tab("单独用");
+  expect(await screen.findByText("只用你点的那一个")).toBeInTheDocument();
+  expect(sent("set_strategy")).toEqual([{ to: "drain" }, { to: "one" }]);
+  tab("设置");
+  expect(screen.queryByText("Key 怎么用")).toBeNull();
 });
 
-it("主页：被指定的显示“先用”标签，点它取消；同时只有一个", async () => {
-  data.pinned = { platform: 102 };
+it("轮流用：只给因为快到期而先用的那个标橙色标签", async () => {
   await open();
-  expect(screen.getAllByText("一直先用")).toHaveLength(1);
-  expect(within(screen.getByText("硅基流动").closest("li")!).getByText("一直先用")).toBeInTheDocument();
-  await click("取消先用 硅基流动");
-  await waitFor(() => expect(pinCalls()).toEqual([null]));
-  // 指定的是某把 Key，它的平台也显示标签，并说清是哪把
-  data.pinned = { key: 2 };
+  expect(screen.getByText("用完会自动换下一把，不用管它")).toBeInTheDocument();
+  expect(SITES.map(marks).flat()).toEqual([]);
+  use("硅基流动", "主号", 3);
   await act(() => emit("changed"));
-  const tag = await screen.findByRole("button", { name: "取消先用 智谱 GLM" });
-  expect(tag).toHaveAttribute("title", "正在一直先用“小号”这把，点一下取消");
-  expect(screen.getAllByText("一直先用")).toHaveLength(1);
+  expect(await screen.findByText("它快到期了，先用它，免得浪费")).toBeInTheDocument();
+  expect(SITES.map(marks)).toEqual([[], ["快到期，先用"], [], [], []]);
 });
 
-it("只有一把 Key：不说会自动换，也没有“先用这个”；主页不显示网址，点开才有", async () => {
-  data.platforms = [{ ...data.platforms[0], keys: [data.platforms[0].keys[0]] }];
-  data.pinned = { platform: 101 };
+it("用完再换：给能用的编号，快到期又不在最前的能点“排到最前”，不会打开详情", async () => {
+  way("drain");
   await open();
-  expect(screen.getByText("只有这一把能用，再加一把就能自动换")).toBeInTheDocument();
-  expect(screen.queryByText("用完会自动换下一把，不用管它")).toBeNull();
-  expect(screen.queryByRole("button", { name: /先用/ })).toBeNull();
+  expect(screen.getByText("它是第 1 个，用完了自动换第 2 个")).toBeInTheDocument();
+  expect(SITES.map(marks)).toEqual([["第 1 个用"], ["第 2 个用", "排到最前"], ["第 3 个用"], [], []]);
+  expect(screen.getByText("第 1 个用")).toHaveClass("text-link");
+  expect(screen.getByText("第 2 个用")).toHaveClass("text-sub");
+  // 后端存好之前，编号已经先变了
+  let done = () => {};
+  hold = new Promise<void>((r) => (done = r));
+  await click("把 硅基流动 排到最前");
+  await waitFor(() => expect(SITES.map(marks)).toEqual([["第 2 个用"], ["第 1 个用"], ["第 3 个用"], [], []]));
+  expect(sent("reorder_platforms")).toEqual([{ ids: [102, 101, 103, 104, 105] }]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  data.platforms = [data.platforms[1], data.platforms[0], ...data.platforms.slice(2)];
+  await act(async () => done());
+});
+
+it("用完再换：第 1 个用完了，说清楚先用第几个，恢复后会换回来", async () => {
+  way("drain");
+  Object.assign(data.platforms[0].keys[0], usedUp);
+  Object.assign(data.platforms[0].keys[1], usedUp);
+  use("硅基流动", "主号", 3);
+  await open();
+  expect(screen.getByText("智谱 GLM 用完了，先用第 2 个，等它恢复再换回来")).toBeInTheDocument();
+  expect(screen.getByText("用完了 · 58 分钟后回来")).toBeInTheDocument();
+  expect(SITES.map(marks)).toEqual([["第 1 个用"], ["第 2 个用"], ["第 3 个用"], [], []]);
+  expect(screen.getByText("第 2 个用")).toHaveClass("text-link");
+  // 只是请求太多，就说在休息
+  data.platforms[0].keys[0].reason = "rate_limit";
+  await act(() => emit("changed"));
+  expect(await screen.findByText("智谱 GLM 在休息，先用第 2 个，等它恢复再换回来")).toBeInTheDocument();
+});
+
+it("单独用：选中的一直有标签，点“用这个”换一个，不会打开详情", async () => {
+  way("one");
+  data.only = { platform: 101 };
+  await open();
+  expect(screen.getByText("只用这一个，用完就停")).toBeInTheDocument();
+  expect(SITES.map(marks)).toEqual([["单独用它"], ["用这个"], ["用这个"], [], []]);
+  await click("单独用 硅基流动");
+  await waitFor(() => expect(sent("use_only")).toEqual([{ target: { platform: 102 } }]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // 选的是某把 Key，标签在它的平台上；关掉了也还在
+  data.only = { key: 8 };
+  await act(() => emit("changed"));
+  await waitFor(() => expect(SITES.map(marks)).toEqual([["用这个"], ["用这个"], ["用这个"], [], ["单独用它"]]));
+});
+
+it("单独用的停下了：红点、原因和“改成轮流用”；恢复时间到了自己重新读", async () => {
+  way("one");
+  data.only = { platform: 101 };
+  data.current = null;
+  data.stopped = { name: "智谱 GLM", reason: "quota", until: now() + 58 * 60_000 };
+  await open();
+  expect(screen.getByText("智谱 GLM 用完了，已经停下")).toBeInTheDocument();
+  expect(screen.getByText("58 分钟后恢复，会自动接着用")).toBeInTheDocument();
+  expect(marks("智谱 GLM")).toEqual(["单独用它"]);
+  await click("改成轮流用");
+  await waitFor(() => expect(sent("set_strategy")).toEqual([{ to: "rotate" }]));
+  data.stopped = { name: "智谱 GLM", reason: "expired", until: null };
+  await act(() => emit("changed"));
+  expect(await screen.findByText("智谱 GLM 过期了，已经停下")).toBeInTheDocument();
+  expect(screen.getByText("你选了单独用，所以没有换别的")).toBeInTheDocument();
+  // 快到点的休息：到点后不用等别的事，自己变回来
+  Object.assign(data.platforms[0].keys[0], { ...usedUp, cooldownUntil: now() + 300 });
+  await act(() => emit("changed"));
+  data.stopped = null;
+  use("智谱 GLM", "主号", 1);
+  expect(await screen.findByText("正在用 智谱 GLM · 主号")).toBeInTheDocument();
+});
+
+it("只有一把 Key：提示再加一把，不标也不编号；网址点开才有", async () => {
+  data.platforms = [{ ...data.platforms[0], keys: [data.platforms[0].keys[0]] }];
+  for (const w of ["rotate", "drain", "one"] as const) {
+    way(w);
+    data.only = w === "one" ? { platform: 101 } : null;
+    await open();
+    expect(screen.getByText("再加一把 Key，就能换着用了")).toBeInTheDocument();
+    expect(screen.getByText(w === "one" ? "只用这一个，用完就停" : "现在只有这一把能用")).toBeInTheDocument();
+    expect(marks("智谱 GLM")).toEqual([]);
+    cleanup();
+  }
+  await open();
   expect(screen.queryByText(/open\.bigmodel\.cn/)).toBeNull();
   await click("打开 智谱 GLM");
   const box = within(await screen.findByRole("dialog"));
   expect(box.getByText(/open\.bigmodel\.cn/)).toBeInTheDocument();
-  expect(box.queryByRole("button", { name: /先用/ })).toBeNull();
+  expect(box.queryByText("只用这把")).toBeNull();
 });
 
-it("只有一个平台但有两把 Key：主页不显示“先用这个”，抽屉里每把 Key 有", async () => {
-  data.platforms = [data.platforms[0]];
-  await open();
-  expect(screen.getByText("用完会自动换下一把，不用管它")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /先用/ })).toBeNull();
-  await click("打开 智谱 GLM");
-  expect(within(await screen.findByRole("dialog")).getAllByText("先用这个")).toHaveLength(2);
-});
-
-it("抽屉：平台名旁边和每把 Key 旁边都有“先用这个”，再点一下取消", async () => {
+it("详情：单独用时每把 Key 能点“只用这把”，再点一下恢复；别的用法没有", async () => {
   data.platforms[1].keys[2].enabled = false;
   const box = await drawer("硅基流动");
-  expect(box.getAllByText("先用这个")).toHaveLength(3);
-  fireEvent.click(box.getByRole("button", { name: "先用 硅基流动" }));
-  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 102 }]));
-  data.pinned = { key: 4 };
-  fireEvent.click(box.getByRole("button", { name: "先用 小号" }));
-  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 102 }, { key: 4 }]));
-  const on = await box.findByRole("button", { name: "取消先用 小号" });
-  expect(on).toHaveAttribute("aria-pressed", "true");
-  expect(box.getByRole("button", { name: "先用 硅基流动" })).toBeInTheDocument();
-  fireEvent.click(on);
-  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 102 }, { key: 4 }, null]));
+  expect(box.queryByText("只用这把")).toBeNull();
+  way("one");
+  data.only = { platform: 102 };
+  await act(() => emit("changed"));
+  await waitFor(() => expect(box.getAllByText("只用这把")).toHaveLength(2));
+  data.only = { key: 4 };
+  fireEvent.click(box.getByRole("button", { name: "只用 小号" }));
+  await waitFor(() => expect(box.getByRole("button", { name: "只用 小号" })).toHaveAttribute("aria-pressed", "true"));
+  fireEvent.click(box.getByRole("button", { name: "只用 小号" }));
+  await waitFor(() => expect(sent("use_only")).toEqual([{ target: { key: 4 } }, { target: { platform: 102 } }]));
 });
 
-it("指定被自动取消时主页提示一次，点“知道了”就没了", async () => {
-  data.pinLost = { name: "Groq 主号", reason: "expired" };
+it("软件自己改了用法时主页提示一次，点“知道了”就没了", async () => {
+  data.notice = { kind: "moved", name: "智谱 GLM", strategy: "drain" };
   await open();
-  expect(screen.getByText("“Groq 主号”过期了，已取消“先用”")).toBeInTheDocument();
-  data.pinLost = null;
+  expect(screen.getByText("以前的“先用这个”换成了“用完再换”，智谱 GLM 已经排到最上面")).toBeInTheDocument();
+  data.notice = { kind: "deleted", name: "Groq", strategy: "drain" };
+  await act(() => emit("changed"));
+  expect(await screen.findByText("Groq 删除了，已经换回“用完再换”")).toBeInTheDocument();
+  data.notice = null;
   await click("知道了");
-  await waitFor(() => expect(screen.queryByText(/已取消“先用”/)).toBeNull());
-  expect(sent("dismiss_pin_lost")).toHaveLength(1);
+  await waitFor(() => expect(screen.queryByText(/已经换回/)).toBeNull());
+  expect(sent("dismiss_notice")).toHaveLength(1);
 });
 
 // ---------- 粘贴 ----------
@@ -609,14 +691,13 @@ it("分享的数字和记录页一致；今天是 0 就显示累计；从没用�
   expect(screen.getByTitle("用过一次就能分享了")).toBeInTheDocument();
 });
 
-it("设置：换用法、关提醒；高级设置默认收起", async () => {
+it("设置：关提醒、换外观；高级设置默认收起", async () => {
   await open();
   tab("设置");
   expect(screen.queryByLabelText("端口")).toBeNull();
-  fireEvent.click(screen.getByRole("radio", { name: "用完再换" }));
   fireEvent.click(screen.getByRole("switch", { name: "Key 快到期时提醒我" }));
   fireEvent.change(screen.getByLabelText("外观"), { target: { value: "dark" } });
-  await waitFor(() => expect(sent("save_settings").map((a) => a.patch)).toEqual([{ strategy: "drain" }, { remindExpiry: false }, { theme: "dark" }]));
+  await waitFor(() => expect(sent("save_settings").map((a) => a.patch)).toEqual([{ remindExpiry: false }, { theme: "dark" }]));
   await click(/高级设置/);
   expect(screen.getByLabelText("端口")).toHaveValue("8866");
 });

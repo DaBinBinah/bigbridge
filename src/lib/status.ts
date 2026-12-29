@@ -24,6 +24,16 @@ export const keyExpired = (k: KeyView, now: number) => isExpired(fromText(k.expi
 /** 开着、没过期、没失效。正在休息的也算，它会自己回来。 */
 export const canUseKey = (k: KeyView, now: number) => k.enabled && k.status !== "invalid" && !keyExpired(k, now);
 
+const alive = (p: Platform, now: number) => p.keys.filter((k) => canUseKey(k, now));
+
+/** 能用的 Key 都在休息，或者平台出错正在休息。 */
+export const resting = (p: Platform, now: number) => (p.restUntil ?? 0) > now || alive(p, now).every((k) => restLeft(k, now) > 0);
+/** 是因为额度用完才休息的。 */
+export const usedUp = (p: Platform, now: number) => {
+  const all = alive(p, now);
+  return all.length > 0 && all.every((k) => restLeft(k, now) > 0 && k.reason === "quota");
+};
+
 /** 平台那一行的状态。short 是托盘小窗里的短写法。 */
 export function platformLook(p: Platform, now: number, t: T, short = false): Look {
   const on = p.keys.filter((k) => k.enabled);
@@ -31,13 +41,13 @@ export function platformLook(p: Platform, now: number, t: T, short = false): Loo
   if (!on.length) return { tone: "off", text: t("untested") };
   if (on.every((k) => keyExpired(k, now))) return { tone: "bad", text: t(short ? "expired" : "expiredSwap") };
 
-  const alive = on.filter((k) => k.status !== "invalid" && !keyExpired(k, now));
-  if (!alive.length) return { tone: "bad", text: t(short ? "invalid" : "invalidSwap") };
-  const ready = alive.filter((k) => !restLeft(k, now));
+  const live = alive(p, now);
+  if (!live.length) return { tone: "bad", text: t(short ? "invalid" : "invalidSwap") };
+  const ready = live.filter((k) => !restLeft(k, now));
   const platformRest = Math.max(0, (p.restUntil ?? 0) - now);
   if (platformRest || !ready.length) {
-    const left = howLong(Math.max(platformRest, Math.min(...alive.map((k) => restLeft(k, now)))), t);
-    return { tone: "rest", text: t(short ? "backIn" : "resting", { t: left }) };
+    const left = howLong(Math.max(platformRest, Math.min(...live.map((k) => restLeft(k, now)))), t);
+    return { tone: "rest", text: t(short ? "backIn" : usedUp(p, now) ? "usedUp" : "resting", { t: left }) };
   }
   if (ready.every((k) => k.status === "unknown")) return { tone: "off", text: t("untested") };
   if (short) {

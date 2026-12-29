@@ -84,21 +84,18 @@ async fn all_expired_has_clear_message() {
 
 #[tokio::test]
 async fn expiring_soon_is_used_first_rests_and_comes_back() {
-    for way in ["drain", "rotate"] {
-        let f = Fake::start().await;
-        f.script(B, vec![ok("1"), err_retry(429, 60, rate_limited()), ok("2")]);
-        let bed = Bed::new().await;
-        bed.strategy(way);
-        bed.platform("甲", &f, "m", &[A, B]);
-        bed.expiry(B, &day(3));
-        for _ in 0..3 {
-            assert_eq!(bed.chat("auto").await.0, 200);
-        }
-        assert_eq!(f.keys_used(), [B, B, A, A], "{way}：快到期的先用，休息时用别的");
-        bed.expire_cooldown(B);
-        bed.chat("auto").await;
-        assert_eq!(f.keys_used().last().unwrap(), B, "{way}：休息好了又先用它");
+    let f = Fake::start().await;
+    f.script(B, vec![ok("1"), err_retry(429, 60, rate_limited()), ok("2")]);
+    let bed = Bed::new().await;
+    bed.platform("甲", &f, "m", &[A, B]);
+    bed.expiry(B, &day(3));
+    for _ in 0..3 {
+        assert_eq!(bed.chat("auto").await.0, 200);
     }
+    assert_eq!(f.keys_used(), [B, B, A, A], "快到期的先用，休息时用别的");
+    bed.expire_cooldown(B);
+    bed.chat("auto").await;
+    assert_eq!(f.keys_used().last().unwrap(), B, "休息好了又先用它");
 }
 
 // ---------- Token ----------

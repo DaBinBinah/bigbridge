@@ -12,7 +12,7 @@ use crate::store::config::{self, SettingsPatch};
 use crate::store::platforms::{self, NewPlatform, PlatformPatch};
 use crate::store::records::{self, RequestRecord};
 use crate::store::keys::NewKey;
-use crate::store::pin::{self, Pin};
+use crate::store::choice::{self, Only};
 use crate::store::{self, keys, model_list, DbPool};
 use crate::update;
 
@@ -131,16 +131,22 @@ pub fn reorder_platforms(app: State<App>, ids: Vec<i64>) -> AppResult<()> {
     edit(&app, |c| platforms::reorder(c, &ids))
 }
 
-/// “先用这个”。同一时间只有一个，指定新的会取消旧的；传空就是取消。
+/// 换一种用法：rotate、drain 或 one。
 #[tauri::command]
-pub fn pin_first(app: State<App>, target: Option<Pin>) -> AppResult<()> {
-    app.st.pin(target)
+pub fn set_strategy(app: State<App>, to: String) -> AppResult<()> {
+    app.st.set_strategy(&to)
 }
 
-/// 用户看过“已自动取消”的提示了。
+/// 单独用时，只用这个平台或这把 Key。
 #[tauri::command]
-pub fn dismiss_pin_lost(app: State<App>) -> AppResult<()> {
-    edit(&app, |c| pin::seen(c))
+pub fn use_only(app: State<App>, target: Only) -> AppResult<()> {
+    app.st.choose(target)
+}
+
+/// 用户看过主页那条提示了。
+#[tauri::command]
+pub fn dismiss_notice(app: State<App>) -> AppResult<()> {
+    edit(&app, |c| choice::seen(c))
 }
 
 // ---------- 模型 ----------

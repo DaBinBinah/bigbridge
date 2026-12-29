@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NewKey, Outcome, Page, Pin, Platform, RequestRecord, SaveItem, Settings, Snapshot } from "./types";
+import type { NewKey, Only, Outcome, Page, Platform, RequestRecord, SaveItem, Settings, Snapshot, Strategy } from "./types";
 
 type PlatformPatch = Partial<Pick<Platform, "enabled">>;
 export interface AddedModel {
@@ -18,8 +18,9 @@ export const api = {
   updatePlatform: (id: number, patch: PlatformPatch) => invoke<void>("update_platform", { id, patch }),
   deletePlatform: (id: number) => invoke<void>("delete_platform", { id }),
   reorder: (ids: number[]) => invoke<void>("reorder_platforms", { ids }),
-  pinFirst: (target: Pin | null) => invoke<void>("pin_first", { target }),
-  dismissPinLost: () => invoke<void>("dismiss_pin_lost"),
+  setStrategy: (to: Strategy) => invoke<void>("set_strategy", { to }),
+  useOnly: (target: Only) => invoke<void>("use_only", { target }),
+  dismissNotice: () => invoke<void>("dismiss_notice"),
   /** 返回没拿到的原因；拿到了或不用拉是 null */
   fetchModels: (platformId: number, force: boolean) => invoke<string | null>("fetch_models", { platformId, force }),
   checkModel: (platformId: number) => invoke<void>("check_model", { platformId }),
@@ -35,7 +36,7 @@ export const api = {
   testKey: (id: number) => invoke<string>("test_key", { id }),
   start: () => invoke<void>("start_server"),
   stop: () => invoke<void>("stop_server"),
-  saveSettings: (patch: Partial<Settings>) => invoke<void>("save_settings", { patch }),
+  saveSettings: (patch: Partial<Omit<Settings, "strategy">>) => invoke<void>("save_settings", { patch }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   copy: (what: Copy) => invoke<void>("copy_connection", { what }),

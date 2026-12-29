@@ -45,8 +45,9 @@ pub fn run() {
             commands::update_platform,
             commands::delete_platform,
             commands::reorder_platforms,
-            commands::pin_first,
-            commands::dismiss_pin_lost,
+            commands::set_strategy,
+            commands::use_only,
+            commands::dismiss_notice,
             commands::fetch_models,
             commands::check_model,
             commands::set_default_model,
@@ -123,12 +124,15 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     // 有变化就刷新界面和托盘。短时间内的多次变化合成一次，请求再多也不卡
     let h = handle.clone();
     tauri::async_runtime::spawn(async move {
+        let mut last = h.state::<App>().glance();
         loop {
-            // 没有变化也隔一会儿看一次：休息到期后托盘文字要跟着变
+            // 没有变化也隔一会儿看一次：休息到期后，正在用谁会自己变
             let changed = tokio::time::timeout(Duration::from_secs(20), bell.notified()).await.is_ok();
-            if changed {
+            let now = h.state::<App>().glance();
+            if changed || now != last {
                 let _ = h.emit("changed", ());
             }
+            last = now;
             tray::refresh(&h);
             remind::check(&h);
             tokio::time::sleep(Duration::from_millis(120)).await;

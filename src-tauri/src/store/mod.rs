@@ -1,10 +1,10 @@
 //! 本机数据库。所有数据只存在这台电脑上。
 
+pub mod choice;
 pub mod config;
 pub mod expiry;
 pub mod keys;
 pub mod model_list;
-pub mod pin;
 pub mod platforms;
 pub mod records;
 pub mod tokens;
@@ -88,6 +88,18 @@ ALTER TABLE platforms ADD COLUMN own_models TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE platforms ADD COLUMN models_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE platforms ADD COLUMN model_ok TEXT NOT NULL DEFAULT '';
 ALTER TABLE platforms ADD COLUMN model_note TEXT NOT NULL DEFAULT '';
+", "
+-- 旧版的“先用这个”改成“用完再换”：把它排到最上面，是某把 Key 就再排到这个平台的第一把
+UPDATE platform_keys SET sort_order = (SELECT MIN(k.sort_order) - 1 FROM platform_keys k WHERE k.platform_id = platform_keys.platform_id)
+WHERE id = (SELECT json_extract(value, '$.key') FROM app_config WHERE key = 'pinned' AND json_valid(value));
+UPDATE platforms SET sort_order = (SELECT MIN(sort_order) - 1 FROM platforms)
+WHERE id = (SELECT COALESCE(json_extract(value, '$.platform'), (SELECT platform_id FROM platform_keys WHERE id = json_extract(value, '$.key')))
+    FROM app_config WHERE key = 'pinned' AND json_valid(value));
+INSERT OR REPLACE INTO app_config(key, value) SELECT 'notice', json_object('kind', 'moved', 'name', name, 'strategy', 'drain') FROM platforms
+WHERE id = (SELECT COALESCE(json_extract(value, '$.platform'), (SELECT platform_id FROM platform_keys WHERE id = json_extract(value, '$.key')))
+    FROM app_config WHERE key = 'pinned' AND json_valid(value));
+INSERT OR REPLACE INTO app_config(key, value) SELECT 'strategy', 'drain' WHERE EXISTS (SELECT 1 FROM app_config WHERE key = 'notice');
+DELETE FROM app_config WHERE key IN ('pinned', 'pinLost');
 "];
 
 #[cfg(not(test))]
@@ -224,6 +236,42 @@ mod tests {
         assert_eq!((p[0].model.as_str(), p[0].all_models()), ("333", vec!["333"]));
         assert_eq!((p[1].model.as_str(), p[1].all_models()), ("m1", vec!["m1", "m2"]));
         assert!(p.iter().all(|p| p.models_at == 0 && p.model_ok.is_empty() && p.model_note.is_none()));
+    }
+
+    /// 旧版的“先用这个”：换成用完再换并排到最上面；Key、有效期、记录、Token 都不丢。
+    #[test]
+    fn old_first_choice_becomes_top_of_the_list() {
+        let old = |config: &str| {
+            let mut c = Connection::open_in_memory().unwrap();
+            migrate(&mut c, &MIGRATIONS[..3]).unwrap();
+            c.execute_batch(&format!(
+                "INSERT INTO platforms(id, name, api_url, sort_order) VALUES(1, '甲', 'https://a.com', 0), (2, '乙', 'https://b.com', 1), (3, '丙', 'https://c.com', 2);
+                 INSERT INTO platform_keys(id, platform_id, api_key, label, sort_order, expiry)
+                 VALUES(10, 1, 'sk-1', '主号', 1, ''), (20, 3, 'sk-2', '主号', 1, 'never'), (21, 3, 'sk-3', '小号', 2, '2099-01-01'), (22, 3, 'sk-4', '小号 2', 3, '');
+                 INSERT INTO request_records(ts, platform, result, tokens) VALUES(1, '丙', 'ok', 7);
+                 INSERT INTO daily_tokens VALUES('2026-12-29', 123);
+                 INSERT INTO app_config VALUES('localKey', 'bb-x'){config};"
+            ))
+            .unwrap();
+            migrate(&mut c, MIGRATIONS).unwrap();
+            let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+            assert_eq!(one("SELECT group_concat(api_key || expiry) FROM (SELECT * FROM platform_keys ORDER BY id)"), "sk-1,sk-2never,sk-32099-01-01,sk-4");
+            assert_eq!(one("SELECT (SELECT sum(tokens) FROM daily_tokens) || ' ' || (SELECT sum(tokens) FROM request_records) || ' ' || (SELECT value FROM app_config WHERE key = 'localKey')"), "123 7 bb-x");
+            assert_eq!(one("SELECT count(*) || '' FROM app_config WHERE key LIKE 'pin%'"), "0");
+            let ps: Vec<String> = platforms::list(&c).unwrap().into_iter().map(|p| p.name).collect();
+            let ks: Vec<i64> = keys::list_all(&c).unwrap().into_iter().filter(|k| k.platform_id == 3).map(|k| k.id).collect();
+            (choice::strategy(&c).unwrap(), ps.concat(), ks, choice::notice(&c).unwrap().map(|n| (n.kind, n.name, n.strategy)))
+        };
+        let moved = |name: &str| Some(("moved".to_string(), name.to_string(), "drain".to_string()));
+        let (rotate, drain) = ("rotate".to_string(), "drain".to_string());
+        let keys = vec![20, 21, 22];
+        assert_eq!(old(""), (rotate.clone(), "甲乙丙".into(), keys.clone(), None), "没选过");
+        assert_eq!(old(", ('strategy', 'rotate')"), (rotate.clone(), "甲乙丙".into(), keys.clone(), None));
+        assert_eq!(old(", ('strategy', 'drain')"), (drain.clone(), "甲乙丙".into(), keys.clone(), None));
+        assert_eq!(old(", ('pinned', '{\"platform\":2}'), ('strategy', 'rotate')"), (drain.clone(), "乙甲丙".into(), keys.clone(), moved("乙")));
+        assert_eq!(old(", ('pinned', '{\"key\":22}')"), (drain, "丙甲乙".into(), vec![22, 20, 21], moved("丙")), "指定的是 Key");
+        assert_eq!(old(", ('pinned', '{\"key\":99}'), ('pinLost', '{}')"), (rotate.clone(), "甲乙丙".into(), keys.clone(), None), "指定的已经不在了");
+        assert_eq!(old(", ('pinned', '坏的')"), (rotate, "甲乙丙".into(), keys, None));
     }
 
     /// 新版本要改数据表：成功就用新的，备份删掉；失败就和升级前一模一样。

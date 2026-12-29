@@ -8,11 +8,12 @@ use serde::Serialize;
 use crate::error::AppResult;
 use crate::proxy::forward::ProxyState;
 use crate::proxy::server::{start_proxy, ProxyHandle};
+use crate::proxy::stop::Stop;
 use crate::secret::mask;
 use crate::store::config::{self, Settings, SettingsPatch};
 use crate::store::records::{self, TodayCounts};
 use crate::store::tokens::{self, Totals};
-use crate::store::{keys, model_list, now_ms, pin, platforms};
+use crate::store::{choice, keys, model_list, now_ms, platforms};
 
 pub struct App {
     pub st: Arc<ProxyState>,
@@ -57,7 +58,7 @@ pub struct PlatformView {
     keys: Vec<KeyView>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Current {
     pub platform: String,
@@ -72,10 +73,12 @@ pub struct Snapshot {
     platforms: Vec<PlatformView>,
     status: Status,
     current: Option<Current>,
-    /// 用户点了“先用这个”的平台或 Key
-    pinned: Option<pin::Pin>,
-    /// 指定被自动取消了，主页要提示一次
-    pin_lost: Option<pin::Lost>,
+    /// 单独用时选中的平台或 Key
+    only: Option<choice::Only>,
+    /// 单独用的那个不能用了，已经停下
+    stopped: Option<Stop>,
+    /// 软件自己改了用法，主页要提示一次
+    notice: Option<choice::Notice>,
     settings: Settings,
     today: TodayCounts,
     tokens: Totals,
@@ -183,8 +186,13 @@ impl App {
         Some(Current { platform: x.platform.name, key_label: x.key.label, key_id: x.key.id })
     }
 
+    /// 正在用谁、停了没有。休息到点后会自己变。
+    pub fn glance(&self) -> (Option<Current>, Option<Stop>) {
+        (self.current(), self.st.stopped().ok().flatten())
+    }
+
     pub fn snapshot(&self) -> AppResult<Snapshot> {
-        let current = self.current();
+        let (current, stopped) = self.glance();
         let c = self.st.pool.get()?;
         let mut all = keys::list_all(&c)?;
         let platforms = platforms::list(&c)?
@@ -208,8 +216,9 @@ impl App {
             platforms,
             status: self.status(),
             current,
-            pinned: pin::get(&c)?,
-            pin_lost: pin::lost(&c)?,
+            only: choice::only(&c)?,
+            stopped,
+            notice: choice::notice(&c)?,
             today: records::today(&c)?,
             tokens: tokens::totals(&c)?,
             connected: config::get_value(&c, config::CONNECTED)?.is_some(),
@@ -302,16 +311,17 @@ mod tests {
         assert_eq!((&s["platforms"][0]["listed"], &s["platforms"][0]["modelNote"]), (&serde_json::json!(false), &serde_json::Value::Null));
         assert_eq!(s["current"]["keyLabel"], "主号");
         assert_eq!(s["address"], "http://127.0.0.1:8866/v1");
-        // “先用这个”的写法和界面约定一致
-        assert!(s["pinned"].is_null() && s["pinLost"].is_null());
+        // “单独用”的写法和界面约定一致
+        assert!(s["only"].is_null() && s["stopped"].is_null() && s["notice"].is_null());
+        app.st.set_strategy("one").unwrap();
         let (p, k) = (s["platforms"][0]["id"].clone(), s["platforms"][0]["keys"][0]["id"].clone());
-        for pin in [serde_json::json!({ "platform": p }), serde_json::json!({ "key": k })] {
-            app.st.pin(serde_json::from_value(pin.clone()).unwrap()).unwrap();
-            assert_eq!(serde_json::to_value(app.snapshot().unwrap()).unwrap()["pinned"], pin);
-        }
-        keys::delete(&app.st.pool.get().unwrap(), k.as_i64().unwrap()).unwrap();
-        let s = serde_json::to_value(app.snapshot().unwrap()).unwrap();
-        assert!(s["pinned"].is_null());
-        assert_eq!(s["pinLost"], serde_json::json!({ "name": "甲 主号", "reason": "deleted" }));
+        let look = || serde_json::to_value(app.snapshot().unwrap()).unwrap();
+        assert_eq!((&look()["settings"]["strategy"], &look()["only"]), (&serde_json::json!("one"), &serde_json::json!({ "platform": p })));
+        app.st.choose(serde_json::from_value(serde_json::json!({ "key": k })).unwrap()).unwrap();
+        assert_eq!(look()["only"], serde_json::json!({ "key": k }));
+        keys::update(&app.st.pool.get().unwrap(), k.as_i64().unwrap(), None, Some(false)).unwrap();
+        assert_eq!(look()["stopped"], serde_json::json!({ "name": "甲 主号", "reason": "off", "until": null }));
+        platforms::delete(&app.st.pool.get().unwrap(), p.as_i64().unwrap()).unwrap();
+        assert_eq!(look()["notice"], serde_json::json!({ "kind": "deleted", "name": "甲", "strategy": "rotate" }));
     }
 }

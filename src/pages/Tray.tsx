@@ -13,7 +13,7 @@ export function Tray() {
   useEffect(() => void document.documentElement.classList.add("tray"), []);
   const word = t(status.running ? "running" : status.error ? "notStarted" : "paused");
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-edge bg-bg px-3.5 pb-3.5">
+    <div className="flex h-full flex-col overflow-hidden rounded-xl bg-bg px-3.5 pb-3.5 shadow-[inset_0_0_0_1px_var(--edge)]">
       <div className="flex h-[50px] shrink-0 items-center gap-2 text-[15px] font-semibold">
         <img src={logo} alt="" className="size-6" />
         <h1 className="flex-1">{t("appName")}</h1>
@@ -30,8 +30,8 @@ export function Tray() {
         </Button>
       </Card>
       <ul className="mt-2.5 mb-2.5 min-h-0 overflow-y-auto rounded-card border border-edge bg-card empty:hidden">
-        {platforms.map((p) => (
-          <li key={p.id} className="flex h-[46px] items-center gap-2.5 border-b border-line px-3 text-[13px] last:border-0">
+        {platforms.filter((p) => p.enabled).map((p) => (
+          <li key={p.id} className="box-content flex h-[46px] items-center gap-2.5 border-t border-line px-3 text-[13px] first:border-0">
             <Tile preset={p.preset} name={p.name} size={24} />
             <span className="min-w-0 flex-1 truncate">{p.name}</span>
             <Status look={platformLook(p, now, t, true)} className="shrink-0 gap-1.5 text-xs text-sub" />

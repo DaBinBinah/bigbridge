@@ -428,10 +428,19 @@ it("关于页的链接用系统浏览器打开；Mac 菜单能直接翻到这一
   await waitFor(() => expect(sent("open_link")).toEqual([{ id: "x" }]));
 });
 
+it("休息中的 Key 平时不多说，点一下才说原因", async () => {
+  await drawer("硅基流动");
+  expect(screen.queryByText(/被限流/)).toBeNull();
+  await click("休息中");
+  expect(await screen.findByText(/被限流，.*后回来/)).toBeInTheDocument();
+});
+
 it("托盘小窗显示状态，按钮能用", async () => {
   render(<App tray />);
   expect(await screen.findByText("智谱 GLM · 主号")).toBeInTheDocument();
-  for (const text of ["可用，剩 2 天", "4 分钟后回来", "已过期", "已关闭"]) expect(screen.getByText(text)).toBeInTheDocument();
+  for (const text of ["可用，剩 2 天", "4 分钟后回来", "已过期"]) expect(screen.getByText(text)).toBeInTheDocument();
+  // 关掉的平台不占小窗的地方
+  expect(screen.queryByText("魔搭 ModelScope")).toBeNull();
   await click("连接软件");
   await click("打开大桥");
   fireEvent.click(screen.getByRole("switch", { name: "运行" }));

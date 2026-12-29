@@ -105,7 +105,7 @@ export function Segmented<V extends string>(p: {
   item?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={p.label} className="flex shrink-0 rounded-[9px] bg-track p-0.5">
+    <div role="radiogroup" aria-label={p.label} className="flex shrink-0 gap-0.5 rounded-[9px] bg-track p-0.5">
       {p.options.map(([v, text]) => (
         <button
           key={v}
@@ -185,7 +185,7 @@ export function Card({ className, ...p }: ComponentProps<"section">) {
 /** 卡片里的一行：左边小标签，中间内容，右边操作。 */
 export function Line({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
-    <div className={cn("flex min-h-12 items-center gap-3 border-b border-line px-4 last:border-0", className)}>
+    <div className={cn("box-content flex min-h-12 items-center gap-3 border-t border-line px-4 first:border-0", className)}>
       <span className="w-[52px] shrink-0 text-[13px] text-sub">{label}</span>
       {children}
     </div>

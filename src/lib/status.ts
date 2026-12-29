@@ -68,7 +68,7 @@ export function platformExpiry(p: Platform, now: number, t: T, lang: Lang): { te
   const first = earliest(p, now);
   if (first) {
     const v = expiryView(first, at, lang);
-    return all.length > 1 ? { ...v, text: t("earliest", { t: v.text }) } : v;
+    return all.length > 1 ? { ...v, text: t("earliest", { t: v.text.replace(/^Expires /, "") }) } : v;
   }
   if (all.every(isDate)) return expiryView(all.filter(isDate).sort((a, b) => stopAt(b) - stopAt(a))[0], at, lang);
   const rest = all.filter((e) => !isDate(e));

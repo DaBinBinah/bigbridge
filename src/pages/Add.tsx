@@ -39,11 +39,11 @@ export function Add({ first, onClose, onSaved }: { first: boolean; onClose: () =
   );
 }
 
-const Oops = () => {
+const Oops = ({ className }: { className?: string }) => {
   const t = useT();
   const error = useFlow((s) => s.error);
   return error ? (
-    <p role="alert" className="text-xs text-warn">
+    <p role="alert" className={cn("text-xs text-warn", className)}>
       {t(error)}
     </p>
   ) : null;
@@ -115,7 +115,7 @@ function Ask({ onClose }: { onClose: () => void }) {
             {t(lack === "url" ? "askUrl" : "askKey")}
           </label>
           <p className="mt-[3px] mb-2.5 text-xs text-sub">{t(lack === "url" ? "askUrlHint" : "askKeyHint")}</p>
-          <div className="mb-2 flex gap-2.5">
+          <div className="flex gap-2.5">
             <Input
               id="ask"
               autoFocus
@@ -133,7 +133,7 @@ function Ask({ onClose }: { onClose: () => void }) {
               {t("askGo")}
             </Button>
           </div>
-          <Oops />
+          <Oops className="mt-2.5" />
         </div>
       </Card>
     </SubPage>
@@ -161,7 +161,7 @@ function Parsed({ onClose, onSaved }: { onClose: () => void; onSaved: () => void
   const again = () => items.forEach((d) => void test(d.id));
   return (
     <SubPage title={items.length > 1 ? t("parsedMany", { n: items.length }) : t("parsedTitle")} onClose={onClose}>
-      <div className="-mx-5 flex min-h-0 flex-col gap-3 overflow-y-auto px-5">
+      <div className="-mx-5 flex min-h-0 flex-col gap-3 overflow-y-scroll pr-3 pl-5">
         {items.map((d) => (
           <Item key={d.id} d={d} />
         ))}
@@ -313,7 +313,7 @@ function Item({ d }: { d: Draft }) {
           )}
         </Line>
         {d.keys.map((k) => (
-          <div key={k.key} className="border-b border-line last:border-0">
+          <div key={k.key} className="border-t border-line first:border-0">
             {d.keys.length > 1 && <KeyLine k={k} many />}
             {!k.known && (
               <Line label={t("expiry")} className="border-0 pt-2.5 pb-3">

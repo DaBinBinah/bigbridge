@@ -100,7 +100,7 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
     <li
       ref={ref}
       onClick={onOpen}
-      className={cn("flex h-[66px] items-center gap-3 border-b border-line bg-card pr-3.5 transition-colors last:border-0 hover:bg-hover", isDragging && "bg-hover opacity-90")}
+      className={cn("box-content flex h-[66px] items-center gap-3 border-t border-line bg-card pr-3.5 transition-colors first:border-0 hover:bg-hover", isDragging && "bg-hover opacity-90")}
     >
       <button
         ref={handleRef}
@@ -110,7 +110,7 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
         onClick={(e) => e.stopPropagation()}
         className="-mr-3 flex h-full w-8 shrink-0 cursor-grab items-center justify-center text-icon"
       >
-        <GripVertical size={14} />
+        <GripVertical size={12} />
       </button>
       <Tile preset={p.preset} name={p.name} />
       <span className="min-w-0 flex-1">

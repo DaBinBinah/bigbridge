@@ -1,5 +1,5 @@
-import { ArrowRightLeft, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ShareIcon, SwitchIcon } from "@/components/icons";
 import { ShareDialog } from "@/components/ShareDialog";
 import { Button, Card, cn, Confirm, Dot } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -47,19 +47,22 @@ export function Records() {
       </div>
       {list.length ? (
         <Card className="flex min-h-0 shrink flex-col">
-          <div className={cn(grid, "h-9 shrink-0 border-b border-line text-xs text-sub")}>
-            <span>{t("cTime")}</span>
-            <span>{t("cWho")}</span>
-            <span>{t("model")}</span>
-            <span className="text-right">Token</span>
-            <span>{t("cResult")}</span>
-            <span className="text-right">{t("cTook")}</span>
+          {/* 表头跟着一起滚，列才对得齐 */}
+          <div className="min-h-0 overflow-y-auto">
+            <div className={cn(grid, "sticky top-0 box-content h-9 border-b border-line bg-card text-xs text-sub")}>
+              <span>{t("cTime")}</span>
+              <span>{t("cWho")}</span>
+              <span>{t("model")}</span>
+              <span className="text-right">Token</span>
+              <span>{t("cResult")}</span>
+              <span className="text-right">{t("cTook")}</span>
+            </div>
+            <ul>
+              {list.map((r) => (
+                <Row key={r.id} r={r} />
+              ))}
+            </ul>
           </div>
-          <ul className="min-h-0 overflow-y-auto">
-            {list.map((r) => (
-              <Row key={r.id} r={r} />
-            ))}
-          </ul>
         </Card>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 pb-10">
@@ -86,7 +89,7 @@ function Totals() {
     [t("tYear"), n.year],
   ];
   return (
-    <Card className="flex min-h-[46px] items-center justify-between gap-3 px-4 text-[13px] text-sub">
+    <Card className="box-content flex min-h-[46px] items-center justify-between gap-3 px-4 text-[13px] text-sub">
       <span>Token</span>
       {parts.map(([name, v]) => (
         <span key={name} className="whitespace-nowrap">
@@ -95,7 +98,7 @@ function Totals() {
       ))}
       <span title={n.all ? undefined : t("shareLater")}>
         <Button look="main" disabled={!n.all} onClick={() => setSharing(true)}>
-          <Upload size={15} />
+          <ShareIcon size={15} />
           {t("share")}
         </Button>
       </span>
@@ -111,7 +114,7 @@ function Row({ r }: { r: RequestRecord }) {
   const model = r.actualModel || r.model;
   const n = tokenText(r.tokens, lang);
   return (
-    <li className={cn(grid, "border-b border-line text-[13px] last:border-0", r.switches.length ? "min-h-14 py-2" : "min-h-11")}>
+    <li className={cn(grid, "box-content border-t border-line text-[13px] first:border-0", r.switches.length ? "min-h-12 py-1" : "min-h-11")}>
       <span className="text-sub tabular-nums" title={new Date(r.ts).toLocaleString()}>
         {when(r.ts)}
       </span>
@@ -119,7 +122,7 @@ function Row({ r }: { r: RequestRecord }) {
         <div className="truncate">{r.platform ? `${r.platform} · ${r.keyLabel}` : "—"}</div>
         {r.switches.length > 0 && (
           <div className="mt-[3px] flex gap-[5px] text-xs text-sub">
-            <ArrowRightLeft size={13} strokeWidth={1.8} className="mt-0.5 shrink-0 text-link" />
+            <SwitchIcon size={13} className="mt-0.5 shrink-0 text-link" />
             <span className="min-w-0 break-words">{switchText(r, t)}</span>
           </div>
         )}

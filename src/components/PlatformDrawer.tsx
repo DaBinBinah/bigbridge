@@ -1,4 +1,4 @@
-import { Trash2, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -11,6 +11,7 @@ import { host, howLong, keyExpired, keyLook, restLeft } from "@/lib/status";
 import { run, useData, useLang, useT } from "@/lib/store";
 import type { KeyView, Platform } from "@/lib/types";
 import { ExpiryEditor } from "./ExpiryEditor";
+import { TrashIcon } from "./icons";
 import { ModelPicker } from "./ModelPicker";
 import { Button, Card, cn, Confirm, ExpiryText, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
 
@@ -24,7 +25,7 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
         <Dialog.Content
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="fixed inset-y-0 right-0 z-40 flex w-[424px] flex-col gap-3.5 overflow-y-auto bg-bg px-[18px] py-4 shadow-[-8px_0_24px_rgba(0,0,0,.14)] outline-none"
+          className="fixed inset-y-0 right-0 z-40 flex w-[424px] flex-col gap-3.5 overflow-y-scroll bg-bg pr-2.5 pl-[18px] py-4 shadow-[-8px_0_24px_rgba(0,0,0,.14)] outline-none"
         >
           <header className="flex shrink-0 items-center gap-3">
             <Tile preset={p.preset} name={p.name} />
@@ -97,12 +98,13 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
   const [label, setLabel] = useState<string | null>(null);
   const [editing, setEditing] = useState<"" | "date" | "swap">("");
   const [detail, setDetail] = useState(false);
+  const [whyRest, setWhyRest] = useState(false);
   const gone = keyExpired(k, now);
   const dead = k.status === "invalid";
   const left = restLeft(k, now);
   const expiry = fromText(k.expiry);
-  // 需要用户做点什么，或正在休息时，多一行说明
-  const why = !k.enabled ? "" : gone ? t("goneWhy") : dead ? t("deadWhy") : left ? t("restWhy", { why: reasonText(t, k.reason), t: howLong(left, t) }) : "";
+  // 需要用户做点什么时多一行说明；正在休息的不用管，点“休息中”才说原因
+  const why = !k.enabled ? "" : gone ? t("goneWhy") : dead ? t("deadWhy") : left && whyRest ? t("restWhy", { why: reasonText(t, k.reason), t: howLong(left, t) }) : "";
 
   const tell = (code: string) => {
     if (code === "ok") toast.success(t("testOk", { name: k.label }));
@@ -127,8 +129,9 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
     });
     setTesting(false);
   };
+  const status = <Status look={keyLook(k, now, t, using)} className="shrink-0 gap-1.5 text-xs text-sub" />;
   return (
-    <li className="flex flex-col gap-2 border-b border-line px-3 py-2.5 last:border-0">
+    <li className="flex flex-col gap-2 border-t border-line px-3 py-2.5 first:border-0">
       <div className="flex items-center gap-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
@@ -157,7 +160,13 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
             <span className="shrink-0 font-mono text-xs text-sub">{k.masked}</span>
           </div>
           <div className="mt-[3px] flex items-center gap-2.5">
-            <Status look={keyLook(k, now, t, using)} className="shrink-0 gap-1.5 text-xs text-sub" />
+            {left && !gone && !dead && k.enabled ? (
+              <button type="button" aria-expanded={whyRest} title={t("restWhy", { why: reasonText(t, k.reason), t: howLong(left, t) })} className="shrink-0 hover:opacity-75" onClick={() => setWhyRest(!whyRest)}>
+                {status}
+              </button>
+            ) : (
+              status
+            )}
             <button
               type="button"
               aria-label={t("editExpiry", { name: k.label })}
@@ -175,7 +184,7 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
         <Switch aria-label={t("toggleKey", { name: k.label })} checked={k.enabled} onCheckedChange={(enabled) => run(() => api.updateKey(k.id, { enabled }))} />
         <Confirm title={t("delKeyTitle", { name: k.label })} text={t("delKeyText")} action={t("del")} onYes={() => run(() => api.deleteKey(k.id))}>
           <button type="button" aria-label={t("deleteKey", { name: k.label })} className="px-0.5 py-1.5 text-icon hover:text-err">
-            <Trash2 size={15} strokeWidth={1.8} />
+            <TrashIcon size={15} />
           </button>
         </Confirm>
       </div>

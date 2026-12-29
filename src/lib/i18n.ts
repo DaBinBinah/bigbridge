@@ -345,7 +345,7 @@ const en: Dict = {
   untested: "Not tested",
   okLeft: "Available, {n} day(s) left",
   okToday: "Available, expires today",
-  earliest: "First: {t}",
+  earliest: "First {t}",
   checkModel: "check the default model",
   noModel: "no default model yet",
   dragHint: "Drag to reorder",

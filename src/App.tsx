@@ -89,7 +89,7 @@ function Shell() {
         <h1 className="pointer-events-none ml-2 text-[15px] font-semibold">{t("appName")}</h1>
         <div className="absolute top-3 left-1/2 -translate-x-1/2">
           <Segmented<Tab>
-            item="min-w-[66px] px-2 text-[13px]"
+            item="min-w-[82px] px-2 text-[13px]"
             label={t("appName")}
             value={tabOf[page]}
             onChange={setPage}

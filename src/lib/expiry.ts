@@ -90,7 +90,7 @@ export function daysLeft(e: Expiry, now = new Date()): number {
 
 const WORDS = {
   zh: { none: "没填有效期", never: "长期有效", gone: (d: string) => `${d} 已过期`, today: (t = "") => (t ? `今天 ${t} 到期` : "今天到期"), left: (d: string, n: number) => `${d} 到期，剩 ${n} 天` },
-  en: { none: "No expiry date", never: "Never expires", gone: (d: string) => `Expired ${d}`, today: (t = "") => (t ? `Expires today ${t}` : "Expires today"), left: (d: string, n: number) => `Expires ${d}, ${n} day${n > 1 ? "s" : ""} left` },
+  en: { none: "No expiry date", never: "Never expires", gone: (d: string) => `Expired ${d}`, today: (t = "") => (t ? `Expires today ${t}` : "Expires today"), left: (d: string, n: number) => `Expires ${d}, ${n}d left` },
 };
 export type ExpiryTone = "normal" | "soon" | "expired";
 

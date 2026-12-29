@@ -10,10 +10,10 @@ export function About({ onClose }: { onClose: () => void }) {
   const t = useT();
   const { version } = useData();
   const end = useLang() === "en" ? "." : "。";
-  const row = "flex min-h-12 w-full items-center gap-3 border-b border-line px-4 text-left text-[13px] last:border-0";
+  const row = "flex min-h-[49px] w-full items-center gap-3 border-t border-line px-4 text-left text-[13px] first:min-h-12 first:border-0";
   return (
     <SubPage title={t("aboutApp")} onClose={onClose}>
-      <div className="-mx-5 min-h-0 overflow-y-auto px-5">
+      <div className="-mx-5 min-h-0 overflow-y-scroll pr-3 pl-5">
         <div className="mt-1.5 mb-4 flex items-center gap-4">
           <img src={logo} alt="" className="size-[72px]" />
           <div>

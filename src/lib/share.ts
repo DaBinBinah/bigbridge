@@ -39,12 +39,16 @@ export function cardText(c: Card) {
 
 /** 逐字画，字距收紧一点。返回画了多宽；only 为真时只量不画。 */
 function tight(g: CanvasRenderingContext2D, s: string, x: number, y: number, size: number, only = false): number {
+  // 量整段再减，保留字体自带的字距
+  let done = "";
   let w = 0;
   for (const ch of s) {
-    if (!only) g.fillText(ch, x + w, y);
-    w += g.measureText(ch).width - size * 0.03;
+    done += ch;
+    const end = g.measureText(done).width;
+    if (!only) g.fillText(ch, x + end - g.measureText(ch).width - w, y);
+    w += size * 0.03;
   }
-  return w;
+  return g.measureText(s).width - w;
 }
 
 export function drawCard(g: CanvasRenderingContext2D, c: Card) {
@@ -62,9 +66,9 @@ export function drawCard(g: CanvasRenderingContext2D, c: Card) {
   g.fillRect(0, 0, W, H);
 
   font(34, 700);
-  text(s.name, 72, 92);
+  text(s.name, 72, 93);
   font(34);
-  text(s.date, W - 72, 92, "#E6EDFF", "right");
+  text(s.date, W - 72, 93, "#E6EDFF", "right");
   font(46);
   text(s.lead, 72, 204, "#E6EDFF");
 
@@ -78,15 +82,15 @@ export function drawCard(g: CanvasRenderingContext2D, c: Card) {
     if (tight(g, s.big, 0, 0, size, true) + unit <= W - 144) break;
   }
   g.fillStyle = "#FFFFFF";
-  const wide = tight(g, s.big, 72, 409, size);
+  const wide = tight(g, s.big, 72, 414, size);
   font(62, 700);
-  text("Token", 72 + wide + 22, 409);
+  text("Token", 72 + wide + 22, 414);
 
   font(46);
   let x = 72;
   const part = (v: string, color: string, weight: number) => {
     font(46, weight);
-    text(v, x, 506, color);
+    text(v, x, 508, color);
     x += g.measureText(v).width;
   };
   part(`${s.small[0]} `, "#FFFFFF", 400);

@@ -81,7 +81,6 @@
     background: var(--bg);
     color: var(--text);
     font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-    -webkit-font-smoothing: antialiased;
     user-select: none;
     cursor: default;
     overflow: hidden;
@@ -106,6 +105,7 @@
     color: var(--sub);
     opacity: 0.75;
   }
+  /* 滚动条固定占 8px，页面右边距里先扣掉，内容多少都对得齐 */
   ::-webkit-scrollbar {
     width: 8px;
   }

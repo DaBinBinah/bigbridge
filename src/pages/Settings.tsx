@@ -22,7 +22,7 @@ export function SettingsPage({ advanced, setAdvanced, onAbout }: { advanced: boo
 
   return (
     <div className="flex min-h-0 flex-1 flex-col pb-4">
-      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5">
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-scroll pr-3 pl-5">
         <div className="shrink-0">
           <h2 className="mb-1.5 ml-0.5 text-xs text-sub">{t("common")}</h2>
           <Card>
@@ -121,7 +121,7 @@ export function SettingsPage({ advanced, setAdvanced, onAbout }: { advanced: boo
 
 function Item({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-12 items-center gap-3 border-b border-line px-4 py-1 last:border-0">
+    <div className="box-content flex min-h-12 items-center gap-3 border-t border-line px-4 first:border-0">
       <div className="min-w-0 flex-1">
         {label}
         {hint && <div className="mt-px text-xs text-sub">{hint}</div>}

@@ -1,4 +1,7 @@
+mod error;
 mod proxy;
+mod secret;
+mod store;
 mod transform;
 
 use tauri::Manager;

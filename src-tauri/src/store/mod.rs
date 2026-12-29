@@ -1,0 +1,157 @@
+//! 本机数据库。所有数据只存在这台电脑上。
+
+pub mod config;
+pub mod keys;
+pub mod platforms;
+pub mod records;
+
+use std::path::Path;
+
+use r2d2::Pool;
+use r2d2_sqlite::SqliteConnectionManager;
+use rusqlite::Connection;
+
+use crate::error::AppResult;
+
+pub type DbPool = Pool<SqliteConnectionManager>;
+
+/// 数据库升级步骤：第 n 项把版本 n 升到 n+1。已发布的步骤不要改，新变化往后追加。
+const MIGRATIONS: &[&str] = &["
+CREATE TABLE app_config (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE platforms (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    preset     TEXT    NOT NULL DEFAULT '',
+    name       TEXT    NOT NULL,
+    api_url    TEXT    NOT NULL,
+    format     TEXT    NOT NULL DEFAULT 'openai',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    model      TEXT    NOT NULL DEFAULT '',
+    models     TEXT    NOT NULL DEFAULT '[]',
+    last_error TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE platform_keys (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform_id     INTEGER NOT NULL REFERENCES platforms(id) ON DELETE CASCADE,
+    api_key         TEXT    NOT NULL,
+    label           TEXT    NOT NULL DEFAULT '',
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    sort_order      INTEGER NOT NULL DEFAULT 0,
+    status          TEXT    NOT NULL DEFAULT 'unknown',
+    status_reason   TEXT    NOT NULL DEFAULT '',
+    cooldown_until  INTEGER,
+    cooldown_streak INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT    NOT NULL DEFAULT '',
+    last_failed_at  INTEGER NOT NULL DEFAULT 0,
+    last_used_at    INTEGER,
+    created_at      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (platform_id, api_key)
+);
+CREATE TABLE request_records (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts           INTEGER NOT NULL,
+    platform     TEXT    NOT NULL DEFAULT '',
+    key_label    TEXT    NOT NULL DEFAULT '',
+    model        TEXT    NOT NULL DEFAULT '',
+    actual_model TEXT    NOT NULL DEFAULT '',
+    result       TEXT    NOT NULL,
+    status_code  INTEGER,
+    duration_ms  INTEGER NOT NULL DEFAULT 0,
+    switches     TEXT    NOT NULL DEFAULT '[]'
+);
+CREATE TABLE daily_counts (
+    day      TEXT PRIMARY KEY,
+    requests INTEGER NOT NULL DEFAULT 0,
+    switches INTEGER NOT NULL DEFAULT 0
+);
+"];
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// 打开数据库（没有就新建）并升级到最新版本。
+pub fn open(file: &Path) -> AppResult<DbPool> {
+    private_file(file)?;
+    let manager = SqliteConnectionManager::file(file).with_init(|c| {
+        c.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
+        )
+    });
+    let pool = Pool::builder().max_size(8).min_idle(Some(1)).build(manager)?;
+    migrate(&mut *pool.get()?, MIGRATIONS)?;
+    Ok(pool)
+}
+
+/// Mac 和 Linux：数据库只让自己可读写。SQLite 的临时文件会沿用同样的权限。
+#[cfg(unix)]
+fn private_file(file: &Path) -> AppResult<()> {
+    use std::fs::{OpenOptions, Permissions};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    OpenOptions::new().create(true).append(true).mode(0o600).open(file)?;
+    std::fs::set_permissions(file, Permissions::from_mode(0o600))?;
+    Ok(())
+}
+#[cfg(not(unix))]
+fn private_file(_: &Path) -> AppResult<()> {
+    Ok(())
+}
+
+fn migrate(conn: &mut Connection, steps: &[&str]) -> AppResult<()> {
+    let from: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+    if from > steps.len() {
+        return crate::error::msg("数据库来自更新版本的大桥，请先升级软件");
+    }
+    for (i, sql) in steps.iter().enumerate().skip(from) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn test_pool() -> (tempfile::TempDir, DbPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("bigbridge.db")).unwrap();
+    (dir, pool)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_runs_only_new_steps_and_rolls_back_on_error() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate(&mut c, &["CREATE TABLE a(x)"]).unwrap();
+        migrate(&mut c, &["CREATE TABLE a(x)", "CREATE TABLE b(x)"]).unwrap();
+        // 第三步中途出错：整步作废，版本号不变，修好后还能继续
+        let bad = ["CREATE TABLE a(x)", "CREATE TABLE b(x)", "CREATE TABLE c(x); 错误"];
+        assert!(migrate(&mut c, &bad).is_err());
+        migrate(&mut c, &["", "", "CREATE TABLE c(x)"]).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 3);
+        assert!(migrate(&mut c, &["", ""]).is_err(), "旧软件不能打开新数据库");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, pool) = test_pool();
+        config::set_value(&pool.get().unwrap(), "a", "b").unwrap();
+        let mut n = 0;
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let f = f.unwrap();
+            assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{:?}", f.path());
+            n += 1;
+        }
+        assert!(n >= 2, "应当有数据库和它的临时文件");
+    }
+}

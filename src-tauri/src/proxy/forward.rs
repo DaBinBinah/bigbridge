@@ -1,0 +1,478 @@
+//! 处理一次请求：排队试 Key，成功就回给用户，不成功就按原因换下一把。
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use super::breaker::InboundKind;
+use super::failure::{self, Kind};
+use super::select::{self, Candidate};
+use super::state::Rec;
+pub use super::state::ProxyState;
+use super::stream::{self, Broken, Ending, Mode, Opened};
+use super::upstream_url::join_upstream_url;
+use crate::error::{msg, AppResult};
+use crate::store::records::SwitchStep;
+use crate::store::{config, keys, now_ms, platforms};
+use crate::transform::claude_openai::{claude_request_to_openai, openai_response_to_claude};
+use crate::transform::responses_chat::{chat_response_to_responses, responses_request_to_chat, ResponsesStreamConverter};
+use crate::transform::streaming::StreamConverter;
+
+/// 用户的软件用哪种接口来的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    Chat,
+    Claude,
+    Responses,
+}
+
+impl Api {
+    fn kind(self) -> InboundKind {
+        if self == Api::Claude { InboundKind::Claude } else { InboundKind::OpenAi }
+    }
+    /// Claude 格式的平台只能给用 Claude 接口的软件用。
+    fn fits(self, claude_platform: bool) -> bool {
+        self == Api::Claude || !claude_platform
+    }
+}
+
+pub fn error_reply(status: u16, text: &str) -> Response {
+    let kind = match status {
+        401 => "authentication_error",
+        404 => "not_found_error",
+        400..=499 => "invalid_request_error",
+        _ => "api_error",
+    };
+    // 这个写法 OpenAI 和 Claude 两类软件都认
+    let body = json!({"type":"error","error":{"type":kind,"message":text}});
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)).into_response()
+}
+
+/// 一次尝试的失败。
+struct Fail {
+    kind: Kind,
+    status: u16,
+    body: Bytes,
+}
+
+impl Fail {
+    fn new(kind: Kind) -> Self {
+        Self { kind, status: 502, body: Bytes::new() }
+    }
+    fn from_reply(status: u16, headers: &HeaderMap, body: Bytes) -> Self {
+        Self { kind: failure::classify(status, headers, &body), status, body }
+    }
+    fn text(&self) -> String {
+        failure::message_of(&self.body)
+    }
+}
+
+impl From<reqwest::Error> for Fail {
+    fn from(e: reqwest::Error) -> Self {
+        Fail::new(if e.is_timeout() { Kind::Timeout } else { Kind::Network })
+    }
+}
+
+impl From<Broken> for Fail {
+    fn from(b: Broken) -> Self {
+        match b {
+            Broken::Timeout => Fail::new(Kind::Timeout),
+            Broken::Network => Fail::new(Kind::Network),
+            Broken::Empty => Fail::new(Kind::Server),
+            Broken::Said(code, body) => Fail::from_reply(code, &HeaderMap::new(), body.into()),
+        }
+    }
+}
+
+enum Reply {
+    Whole(Value, Bytes),
+    Stream(Opened),
+}
+
+/// 占用平台“试探名额”的凭证；中途被取消时自动归还。
+struct Permit<'a> {
+    st: &'a ProxyState,
+    platform: i64,
+    probe: bool,
+    open: bool,
+}
+
+impl Permit<'_> {
+    fn take(st: &ProxyState, platform: i64) -> Option<Permit<'_>> {
+        let a = st.breakers.allow_request(platform, Instant::now());
+        a.allowed.then_some(Permit { st, platform, probe: a.used_half_open_permit, open: true })
+    }
+    /// 交给 succeeded / failed 去归还。
+    fn hand_over(mut self) -> bool {
+        self.open = false;
+        self.probe
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            self.st.breakers.record_neutral(self.platform, self.probe);
+        }
+    }
+}
+
+/// 发给平台的内容：换成平台自己的模型名，需要时转换格式。
+fn build_body(api: Api, x: &Candidate, model: &str, body: &Value) -> Value {
+    let mut out = match (api, x.platform.is_claude()) {
+        (Api::Claude, false) => claude_request_to_openai(body, Some(model)),
+        (Api::Responses, false) => responses_request_to_chat(body, Some(model)),
+        _ => {
+            let mut v = body.clone();
+            v["model"] = json!(model);
+            return v;
+        }
+    };
+    // 转换器按 OpenAI 官方的新写法生成；很多平台只认旧写法，多余的字段还会直接拒绝
+    let official = reqwest::Url::parse(&x.platform.api_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.ends_with("openai.com") || h.ends_with("azure.com")))
+        .unwrap_or(false);
+    if let Some(o) = out.as_object_mut().filter(|_| !official) {
+        o.shift_remove("stream_options");
+        if let Some(n) = o.shift_remove("max_completion_tokens") {
+            o.insert("max_tokens".into(), n);
+        }
+    }
+    out
+}
+
+/// 给平台的请求头。只放行这几个，别的一律不带，本地 Key 绝不会混进去。
+fn outbound_headers(from: &HeaderMap, x: &Candidate, local_key: &str) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    let mut copy = |name: &'static str| {
+        if let Some(v) = from.get(name) {
+            if !v.to_str().is_ok_and(|s| !local_key.is_empty() && s.contains(local_key)) {
+                h.insert(name, v.clone());
+            }
+        }
+    };
+    copy("user-agent");
+    if x.platform.is_claude() {
+        copy("anthropic-version");
+        copy("anthropic-beta");
+        h.entry("anthropic-version").or_insert(HeaderValue::from_static("2023-06-01"));
+    }
+    h.entry("user-agent").or_insert(HeaderValue::from_static(concat!("BigBridge/", env!("CARGO_PKG_VERSION"))));
+    h.insert("content-type", HeaderValue::from_static("application/json"));
+    auth_headers(&mut h, x.platform.is_claude(), &x.key.api_key);
+    h
+}
+
+/// 用这次选中的 Key 鉴权。
+pub fn auth_headers(h: &mut HeaderMap, claude: bool, key: &str) {
+    let mut put = |name: &'static str, v: String| {
+        if let Ok(mut v) = HeaderValue::from_str(&v) {
+            v.set_sensitive(true);
+            h.insert(name, v);
+        }
+    };
+    if claude {
+        put("x-api-key", key.to_string());
+    }
+    put("authorization", format!("Bearer {key}"));
+}
+
+async fn attempt(st: &ProxyState, x: &Candidate, headers: HeaderMap, body: &Value, stream: bool) -> Result<Reply, Fail> {
+    let path = if x.platform.is_claude() { "/v1/messages" } else { "/v1/chat/completions" };
+    let req = st.client().post(join_upstream_url(&x.platform.api_url, path)).headers(headers).json(body);
+    let resp = tokio::time::timeout(st.header_timeout(stream), req.send())
+        .await
+        .map_err(|_| Fail::new(Kind::Timeout))??;
+    let status = resp.status().as_u16();
+    let head = resp.headers().clone();
+    let is_json = head.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("json"));
+
+    if resp.status().is_success() && stream && !is_json {
+        return Ok(Reply::Stream(stream::open(resp.bytes_stream().boxed()).await?));
+    }
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        // 出错时连错误内容都没读到，按状态码处理就够了
+        Err(_) if !(200..300).contains(&status) => Bytes::new(),
+        Err(e) => return Err(e.into()),
+    };
+    if !(200..300).contains(&status) {
+        return Err(Fail::from_reply(status, &head, bytes));
+    }
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| Fail::new(Kind::Server))?;
+    if let Some(code) = failure::embedded_error(&v) {
+        return Err(Fail::from_reply(code, &head, bytes));
+    }
+    // 要的是边收边发，平台却给了一整段：当作平台出错，换下一个
+    if stream {
+        return Err(Fail::new(Kind::Server));
+    }
+    Ok(Reply::Whole(v, bytes))
+}
+
+pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, headers: HeaderMap, body: Bytes) -> Response {
+    let body: Value = match serde_json::from_slice(&body) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => return error_reply(400, "请求内容不是有效的 JSON"),
+    };
+    let asked = body.get("model").and_then(Value::as_str).unwrap_or("auto").trim().to_string();
+    let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let mut rec = Rec::new(st.clone(), if asked.is_empty() { "auto" } else { &asked });
+
+    let (list, local_key) = match prepare(&st) {
+        Ok(v) => v,
+        Err(e) => {
+            rec.r.result = "unavailable".into();
+            return error_reply(500, &e.to_string());
+        }
+    };
+    let total = list.len();
+    let fits: Vec<Candidate> = list.into_iter().filter(|x| api.fits(x.platform.is_claude())).collect();
+    let fit_count = fits.len();
+    let plan: Vec<(Candidate, String)> =
+        fits.into_iter().filter_map(|x| select::model_for(&x.platform, &asked).map(|m| (x, m))).collect();
+    if plan.is_empty() {
+        let (status, text) = if total == 0 {
+            (503, "还没有可用的 Key，请先在大桥里添加平台和 Key，并确认开关是打开的".to_string())
+        } else if fit_count == 0 {
+            (503, "现有平台都是 Claude 格式，只能给用 Claude 接口（/v1/messages）的软件用".to_string())
+        } else if select::is_auto(&asked) {
+            (503, "平台还没有选默认模型，请在大桥里点开平台选一个".to_string())
+        } else {
+            (404, format!("没有平台提供模型“{asked}”。可以把模型名改成 auto，或在大桥里检查平台的模型列表"))
+        };
+        rec.r.result = if status == 404 { "model_missing" } else { "unavailable" }.into();
+        rec.r.status_code = Some(status);
+        return error_reply(status, &text);
+    }
+
+    let mut bad_platforms: HashSet<i64> = HashSet::new();
+    let mut failures: Vec<(SwitchStep, Kind)> = Vec::new();
+    for (x, model) in &plan {
+        if bad_platforms.contains(&x.platform.id) || !still_usable(&st, x) {
+            continue;
+        }
+        let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
+        *st.last_tried.lock().unwrap() = Some(x.key.id);
+        rec.r.platform = x.platform.name.clone();
+        rec.r.key_label = x.key.label.clone();
+        rec.r.actual_model = model.clone();
+        rec.r.switches = failures.iter().map(|(s, _)| s.clone()).collect();
+
+        let started = now_ms();
+        let out = build_body(api, x, model, &body);
+        let result = tokio::select! {
+            r = attempt(&st, x, outbound_headers(&headers, x, &local_key), &out, streaming) => r,
+            _ = stop.cancelled() => return error_reply(503, "大桥已停止"),
+        };
+        let fail = match result {
+            Ok(reply) => {
+                st.succeeded(x, model, started, api.kind(), permit.hand_over());
+                return deliver(&st, stop, api, x.clone(), model.clone(), reply, rec);
+            }
+            Err(f) => f,
+        };
+        st.failed(x, model, fail.kind, &fail.text(), api.kind(), permit.hand_over());
+        rec.r.status_code = Some(fail.status);
+        rec.r.result = fail.kind.code().into();
+        if fail.kind == Kind::BadRequest {
+            return pass_error(&st, api, x, &fail);
+        }
+        if fail.kind.is_platform_wide() {
+            bad_platforms.insert(x.platform.id);
+        }
+        failures.push((
+            SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: fail.kind.code().into() },
+            fail.kind,
+        ));
+    }
+    if failures.is_empty() {
+        rec.r.result = "unavailable".into();
+    }
+    let (status, text, wait) = explain(&st, &plan, &failures);
+    rec.r.status_code = Some(status);
+    let mut r = error_reply(status, &text);
+    if let Some(s) = wait {
+        r.headers_mut().insert("retry-after", HeaderValue::from(s));
+    }
+    r
+}
+
+fn prepare(st: &ProxyState) -> AppResult<(Vec<Candidate>, String)> {
+    let c = st.pool.get()?;
+    let strategy = config::settings(&c)?.strategy;
+    let list = select::order(select::load(&c)?, &strategy, *st.last_tried.lock().unwrap());
+    Ok((list, config::local_key(&c)?))
+}
+
+/// 轮到它时再看一眼：可能刚被别的请求标成休息，或被用户删掉、换掉。
+fn still_usable(st: &ProxyState, x: &Candidate) -> bool {
+    let Ok(c) = st.pool.get() else { return false };
+    keys::get(&c, x.key.id).is_ok_and(|k| k.api_key == x.key.api_key && k.usable(now_ms()))
+}
+
+/// 请求本身有问题：把平台的说明还给用户（去掉 Key）。
+fn pass_error(st: &ProxyState, api: Api, x: &Candidate, f: &Fail) -> Response {
+    if api == Api::Chat || x.platform.is_claude() {
+        let raw = st.clean(&String::from_utf8_lossy(&f.body), x);
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            return (StatusCode::from_u16(f.status).unwrap_or(StatusCode::BAD_REQUEST), Json(v)).into_response();
+        }
+    }
+    let text = st.clean(&f.text(), x);
+    error_reply(f.status, if text.is_empty() { "平台说这个请求有问题，但没有说明原因" } else { &text })
+}
+
+fn deliver(st: &Arc<ProxyState>, stop: CancellationToken, api: Api, x: Candidate, model: String, reply: Reply, mut rec: Rec) -> Response {
+    rec.r.status_code = Some(200);
+    let claude_platform = x.platform.is_claude();
+    let opened = match reply {
+        Reply::Whole(v, raw) => {
+            rec.r.result = "ok".into();
+            return match api {
+                Api::Claude if !claude_platform => Json(openai_response_to_claude(&v)).into_response(),
+                Api::Responses => Json(chat_response_to_responses(&v, &model)).into_response(),
+                _ => ([("content-type", "application/json")], raw).into_response(),
+            };
+        }
+        Reply::Stream(o) => o,
+    };
+    let mode = match api {
+        Api::Chat => Mode::Chat,
+        Api::Claude if claude_platform => Mode::Claude,
+        Api::Claude => Mode::ToClaude(StreamConverter::new(model.clone(), 0)),
+        Api::Responses => Mode::ToResponses(ResponsesStreamConverter::new(model.clone(), 0)),
+    };
+    let st = st.clone();
+    let body: Body = stream::relay(opened, mode, stop, move |end| {
+        rec.r.result = match end {
+            Ending::Ok => "ok",
+            Ending::Cancelled => "cancelled",
+            Ending::Stopped => "interrupted",
+            Ending::Broken(b) => {
+                let f = Fail::from(b);
+                st.failed(&x, &model, f.kind, &f.text(), api.kind(), false);
+                "interrupted"
+            }
+        }
+        .into();
+        drop(rec); // 写入记录
+    });
+    ([("content-type", "text/event-stream"), ("cache-control", "no-cache")], body).into_response()
+}
+
+fn human(ms: i64) -> String {
+    let s = (ms + 999) / 1000;
+    match s {
+        0..=59 => format!("{s} 秒"),
+        60..=3599 => format!("{} 分钟", (s + 59) / 60),
+        _ => {
+            let m = (s + 59) / 60;
+            if m % 60 == 0 { format!("{} 小时", m / 60) } else { format!("{} 小时 {} 分钟", m / 60, m % 60) }
+        }
+    }
+}
+
+/// 一把都没成功时，告诉用户为什么、多久能好。返回（状态码，说明，多少秒后再来）。
+fn explain(st: &ProxyState, plan: &[(Candidate, String)], failures: &[(SwitchStep, Kind)]) -> (u16, String, Option<u64>) {
+    let now = now_ms();
+    let conn = st.pool.get().ok();
+    // 每把没失效的 Key 还要等多久
+    let waits: Vec<i64> = plan
+        .iter()
+        .filter_map(|(x, _)| {
+            let k = keys::get(conn.as_deref()?, x.key.id).ok().filter(|k| k.enabled && k.status != "invalid")?;
+            let platform = st.breakers.remaining(x.platform.id, Instant::now()).as_millis() as i64;
+            Some(k.rest_ms(now).max(platform))
+        })
+        .collect();
+    let Some(soonest) = waits.into_iter().min() else {
+        return (503, "所有 Key 都失效了，请在大桥里更换 Key 或点“重新测试”".into(), None);
+    };
+    if soonest > 0 {
+        let secs = (soonest as u64).div_ceil(1000);
+        return (503, format!("所有 Key 都在休息，最早 {} 后恢复", human(soonest)), Some(secs));
+    }
+    if failures.is_empty() {
+        return (503, "平台正在恢复，请过几秒再试".into(), Some(3));
+    }
+    if failures.iter().all(|(_, k)| *k == Kind::ModelMissing) {
+        return (404, "平台说没有这个模型，请在大桥里检查平台的默认模型".into(), None);
+    }
+    let why: Vec<String> = failures.iter().map(|(s, k)| format!("{} {}：{}", s.platform, s.key_label, reason_zh(*k))).collect();
+    (503, format!("试过的平台都没有成功（{}）", why.join("；")), None)
+}
+
+fn reason_zh(k: Kind) -> &'static str {
+    match k {
+        Kind::RateLimit { .. } => "限流",
+        Kind::Quota { .. } => "额度用完",
+        Kind::Invalid => "Key 失效",
+        Kind::Forbidden => "被拒绝",
+        Kind::ModelMissing => "没有这个模型",
+        Kind::Server => "平台出错",
+        Kind::Timeout => "超时",
+        Kind::Network => "连不上",
+        Kind::BadRequest => "请求有问题",
+    }
+}
+
+/// 手动测试一把 Key：用默认模型说一句“hi”，按结果更新状态。返回结果代号，ok 表示可用。
+pub async fn test_key(st: &ProxyState, key_id: i64) -> AppResult<&'static str> {
+    let x = {
+        let c = st.pool.get()?;
+        let key = keys::get(&c, key_id)?;
+        let platform = platforms::get(&c, key.platform_id)?;
+        if platform.model.is_empty() {
+            return msg("请先选默认模型，再测试");
+        }
+        Candidate { platform, key }
+    };
+    let model = x.platform.model.clone();
+    let body = json!({"model":model,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]});
+    let started = now_ms();
+    let wait = std::time::Duration::from_secs(45);
+    let r = tokio::time::timeout(wait, attempt(st, &x, outbound_headers(&HeaderMap::new(), &x, ""), &body, false))
+        .await
+        .unwrap_or_else(|_| Err(Fail::new(Kind::Timeout)));
+    // 用户主动测试：先清掉旧状态，再记这次的结果
+    let kind = r.as_ref().err().map(|f| f.kind);
+    if !kind.is_some_and(|k| k.is_platform_wide() || k == Kind::BadRequest) {
+        let c = st.pool.get()?;
+        if keys::get(&c, key_id).is_ok_and(|k| k.api_key == x.key.api_key) {
+            keys::reset(&c, key_id)?;
+        }
+    }
+    match r {
+        Ok(_) => {
+            st.breakers.force_close(x.platform.id);
+            st.succeeded(&x, &model, started, InboundKind::OpenAi, false);
+            Ok("ok")
+        }
+        Err(f) => {
+            st.failed(&x, &model, f.kind, &f.text(), InboundKind::OpenAi, false);
+            Ok(f.kind.code())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_time() {
+        for (ms, want) in [(1, "1 秒"), (59_000, "59 秒"), (60_000, "1 分钟"), (61_000, "2 分钟"), (3_600_000, "1 小时"), (5_400_000, "1 小时 30 分钟")] {
+            assert_eq!(human(ms), want);
+        }
+    }
+}

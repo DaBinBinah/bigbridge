@@ -1,0 +1,237 @@
+//! 平台表：名称、地址、格式、默认模型和模型列表。
+
+use rusqlite::{params, Connection, Row};
+use serde::{Deserialize, Serialize};
+
+use super::now_ms;
+use crate::error::{msg, AppResult};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Platform {
+    pub id: i64,
+    /// 内置平台的代号；自定义平台为空
+    pub preset: String,
+    pub name: String,
+    pub api_url: String,
+    /// openai | claude
+    pub format: String,
+    pub enabled: bool,
+    /// 默认模型：别的软件填 auto 时用它
+    pub model: String,
+    pub models: Vec<String>,
+    /// 平台级提示，目前只有 model_missing（默认模型可能不对）
+    pub last_error: String,
+}
+
+impl Platform {
+    pub fn is_claude(&self) -> bool {
+        self.format == "claude"
+    }
+
+    /// 平台提供的全部模型，默认模型排最前，不分大小写去重。
+    pub fn all_models(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for m in std::iter::once(&self.model).chain(&self.models) {
+            let m = m.trim();
+            if !m.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(m)) {
+                out.push(m);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewPlatform {
+    pub preset: String,
+    pub name: String,
+    pub api_url: String,
+    pub format: String,
+    pub model: String,
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlatformPatch {
+    pub name: Option<String>,
+    pub api_url: Option<String>,
+    pub enabled: Option<bool>,
+    pub model: Option<String>,
+    pub models: Option<Vec<String>>,
+}
+
+fn from_row(r: &Row) -> rusqlite::Result<Platform> {
+    Ok(Platform {
+        id: r.get("id")?,
+        preset: r.get("preset")?,
+        name: r.get("name")?,
+        api_url: r.get("api_url")?,
+        format: r.get("format")?,
+        enabled: r.get("enabled")?,
+        model: r.get("model")?,
+        models: serde_json::from_str(&r.get::<_, String>("models")?).unwrap_or_default(),
+        last_error: r.get("last_error")?,
+    })
+}
+
+pub fn list(c: &Connection) -> AppResult<Vec<Platform>> {
+    let mut st = c.prepare_cached("SELECT * FROM platforms ORDER BY sort_order, id")?;
+    let rows = st.query_map([], from_row)?.collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+pub fn get(c: &Connection, id: i64) -> AppResult<Platform> {
+    Ok(c.query_row("SELECT * FROM platforms WHERE id = ?1", [id], from_row)?)
+}
+
+/// 检查并整理用户填的地址。
+pub fn clean_url(url: &str) -> AppResult<String> {
+    let u = url.trim().trim_end_matches('/');
+    // 有人会把完整的请求地址贴进来，去掉末尾的接口路径
+    let u = ["/chat/completions", "/messages", "/responses", "/models"]
+        .iter()
+        .find_map(|s| u.strip_suffix(s))
+        .unwrap_or(u);
+    match reqwest::Url::parse(u) {
+        Ok(p) if matches!(p.scheme(), "http" | "https") && p.host_str().is_some() => {
+            if !p.username().is_empty() || p.password().is_some() || p.query().is_some() {
+                return msg("地址里不要带账号、密码或 ? 后面的内容");
+            }
+            Ok(u.to_string())
+        }
+        _ => msg("地址不对，要以 http:// 或 https:// 开头"),
+    }
+}
+
+fn clean_name(name: &str) -> AppResult<String> {
+    let n = crate::secret::short(name, 40);
+    if n.is_empty() {
+        return msg("请填平台名称");
+    }
+    Ok(n)
+}
+
+pub fn create(c: &Connection, p: &NewPlatform) -> AppResult<i64> {
+    let format = if p.format == "claude" { "claude" } else { "openai" };
+    c.execute(
+        "INSERT INTO platforms(preset, name, api_url, format, model, models, created_at, sort_order)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM platforms))",
+        params![
+            p.preset,
+            clean_name(&p.name)?,
+            clean_url(&p.api_url)?,
+            format,
+            p.model.trim(),
+            serde_json::to_string(&p.models).unwrap_or_default(),
+            now_ms()
+        ],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+pub fn update(c: &Connection, id: i64, p: &PlatformPatch) -> AppResult<()> {
+    let mut cur = get(c, id)?;
+    if let Some(v) = &p.name {
+        cur.name = clean_name(v)?;
+    }
+    if let Some(v) = &p.api_url {
+        cur.api_url = clean_url(v)?;
+    }
+    if let Some(v) = p.enabled {
+        cur.enabled = v;
+    }
+    if let Some(v) = &p.model {
+        cur.model = v.trim().to_string();
+    }
+    if let Some(v) = &p.models {
+        cur.models = v.clone();
+    }
+    // 改了地址或默认模型，之前的“模型不存在”提示就作废
+    if p.model.is_some() || p.api_url.is_some() {
+        cur.last_error.clear();
+    }
+    c.execute(
+        "UPDATE platforms SET name=?2, api_url=?3, enabled=?4, model=?5, models=?6, last_error=?7 WHERE id=?1",
+        params![
+            id,
+            cur.name,
+            cur.api_url,
+            cur.enabled,
+            cur.model,
+            serde_json::to_string(&cur.models).unwrap_or_default(),
+            cur.last_error
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn set_last_error(c: &Connection, id: i64, code: &str) -> AppResult<bool> {
+    Ok(c.execute("UPDATE platforms SET last_error=?2 WHERE id=?1 AND last_error<>?2", params![id, code])? > 0)
+}
+
+pub fn delete(c: &Connection, id: i64) -> AppResult<()> {
+    c.execute("DELETE FROM platforms WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub fn reorder(c: &mut Connection, ids: &[i64]) -> AppResult<()> {
+    let tx = c.transaction()?;
+    for (i, id) in ids.iter().enumerate() {
+        tx.execute("UPDATE platforms SET sort_order=?2 WHERE id=?1", params![id, i as i64])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{keys, test_pool};
+
+    fn new(name: &str) -> NewPlatform {
+        NewPlatform { name: name.into(), api_url: "https://a.com/v1".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn create_update_reorder_delete() {
+        let (_d, pool) = test_pool();
+        let mut c = pool.get().unwrap();
+        let (a, b) = (create(&c, &new("甲")).unwrap(), create(&c, &new("乙")).unwrap());
+        reorder(&mut c, &[b, a]).unwrap();
+        assert_eq!(list(&c).unwrap().iter().map(|p| p.id).collect::<Vec<_>>(), [b, a]);
+        set_last_error(&c, a, "model_missing").unwrap();
+        update(&c, a, &PlatformPatch { enabled: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(get(&c, a).unwrap().last_error, "model_missing");
+        update(&c, a, &PlatformPatch { model: Some("m2".into()), ..Default::default() }).unwrap();
+        let p = get(&c, a).unwrap();
+        assert_eq!((p.last_error.as_str(), p.model.as_str(), p.enabled), ("", "m2", false));
+        keys::add_many(&mut c, a, "sk-123456789", "zh").unwrap();
+        delete(&c, a).unwrap();
+        assert!(keys::list_all(&c).unwrap().is_empty(), "删平台连同它的 Key 一起删");
+    }
+
+    #[test]
+    fn urls_are_cleaned_and_checked() {
+        for (i, want) in [
+            (" https://a.com/v1/ ", "https://a.com/v1"),
+            ("https://a.com/api/paas/v4/chat/completions", "https://a.com/api/paas/v4"),
+            ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
+        ] {
+            assert_eq!(clean_url(i).unwrap(), want);
+        }
+        for bad in ["", "a.com", "ftp://a.com", "https://u:p@a.com", "https://a.com/v1?key=abc"] {
+            assert!(clean_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn all_models_puts_default_first_without_duplicates() {
+        let (_d, pool) = test_pool();
+        let c = pool.get().unwrap();
+        let id = create(&c, &NewPlatform { model: "B".into(), models: vec!["a".into(), "b".into(), " ".into()], ..new("甲") }).unwrap();
+        assert_eq!(get(&c, id).unwrap().all_models(), ["B", "a"]);
+    }
+}

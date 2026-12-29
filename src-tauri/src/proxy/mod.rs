@@ -1,4 +1,13 @@
 //! 本地服务：选 Key、转发、换下一把。
 
-pub mod breaker;
-pub mod upstream_url;
+mod breaker;
+#[cfg(test)]
+mod e2e_tests;
+mod failure;
+pub mod forward;
+pub mod models;
+mod select;
+pub mod server;
+mod state;
+mod stream;
+mod upstream_url;

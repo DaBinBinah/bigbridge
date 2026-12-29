@@ -4,6 +4,8 @@
 //! 2. 7 天内到期的：谁先到期谁先用，同一天到期的轮流。两种用法都一样。
 //! 3. 其他的按设置来。轮着用：跨平台交错（甲1、乙1、甲2……），从上次用过的下一把开始绕圈；
 //!    用完再换：按列表从上到下。
+//!
+//! 轮流时，同一段对话接着用上次那把（`same`），新对话才换下一把。
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -53,17 +55,17 @@ pub fn load(c: &Connection) -> AppResult<Vec<Candidate>> {
 }
 
 /// 排出本次尝试的先后顺序。
-pub fn order(list: Vec<Candidate>, strategy: &str, last: &Last, pin: Option<Pin>) -> Vec<Candidate> {
+pub fn order(list: Vec<Candidate>, strategy: &str, last: &Last, pin: Option<Pin>, same: Option<i64>) -> Vec<Candidate> {
     let (first, others): (Vec<_>, Vec<_>) = list.into_iter().partition(|x| match pin {
         Some(Pin::Platform(id)) => x.platform.id == id,
         Some(Pin::Key(id)) => x.key.id == id,
         None => false,
     });
-    [by_rule(first, strategy, last), by_rule(others, strategy, last)].concat()
+    [by_rule(first, strategy, last, same), by_rule(others, strategy, last, same)].concat()
 }
 
 /// 快到期的在前，其他的在后。
-fn by_rule(list: Vec<Candidate>, strategy: &str, last: &Last) -> Vec<Candidate> {
+fn by_rule(list: Vec<Candidate>, strategy: &str, last: &Last, same: Option<i64>) -> Vec<Candidate> {
     let mut soon: BTreeMap<NaiveDate, Vec<Candidate>> = BTreeMap::new();
     let mut other = Vec::new();
     for x in list {
@@ -72,12 +74,12 @@ fn by_rule(list: Vec<Candidate>, strategy: &str, last: &Last) -> Vec<Candidate> 
             None => other.push(x),
         }
     }
-    let mut out: Vec<Candidate> = soon.into_values().flat_map(|same_day| take_turns(same_day, last)).collect();
-    out.extend(if strategy == "drain" { other } else { take_turns(other, last) });
+    let mut out: Vec<Candidate> = soon.into_values().flat_map(|same_day| take_turns(same_day, last, same)).collect();
+    out.extend(if strategy == "drain" { other } else { take_turns(other, last, same) });
     out
 }
 
-fn take_turns(list: Vec<Candidate>, last: &Last) -> Vec<Candidate> {
+fn take_turns(list: Vec<Candidate>, last: &Last, same: Option<i64>) -> Vec<Candidate> {
     // 每把 Key 在自己平台里排第几：先按这个排，再按平台顺序（稳定排序保持原顺序）
     let mut nth = HashMap::new();
     let mut ranked: Vec<(usize, Candidate)> = list
@@ -94,6 +96,9 @@ fn take_turns(list: Vec<Candidate>, last: &Last) -> Vec<Candidate> {
     if let Some((_, i)) = newest {
         let len = out.len();
         out.rotate_left((i + 1) % len);
+    }
+    if let Some(i) = out.iter().position(|c| Some(c.key.id) == same) {
+        out[..=i].rotate_right(1);
     }
     out
 }
@@ -135,7 +140,7 @@ mod tests {
         (expiry::wall(now_ms()).date() + chrono::Days::new(n)).to_string()
     }
     fn names(c: &Connection, strategy: &str, last: &Last, pin: Option<Pin>) -> Vec<String> {
-        order(load(c).unwrap(), strategy, last, pin).iter().map(|x| x.key.api_key[5..].to_string()).collect()
+        order(load(c).unwrap(), strategy, last, pin, None).iter().map(|x| x.key.api_key[5..].to_string()).collect()
     }
     const BOTH: [&str; 2] = ["rotate", "drain"];
 
@@ -153,7 +158,7 @@ mod tests {
         let mut gone = Last::default();
         gone.set(999);
         assert_eq!(names(&c, "rotate", &gone, None)[0], "a1", "上次那把已删除就从头来");
-        assert!(order(vec![], "rotate", &last, None).is_empty());
+        assert!(order(vec![], "rotate", &last, None, None).is_empty());
     }
 
     #[test]
@@ -222,6 +227,23 @@ mod tests {
         for s in BOTH {
             assert_eq!(names(&c, s, &Last::default(), pin), ["b3", "b1", "b2", "c1", "a1"], "{s}");
         }
+    }
+
+    #[test]
+    fn same_talk_keeps_its_key_when_taking_turns() {
+        let (_d, pool) = test_pool();
+        let mut c = pool.get().unwrap();
+        setup(&mut c, &[("甲", "aaaaaa1\naaaaaa2"), ("乙", "bbbbbb1\nbbbbbb2")]);
+        let go = |c: &Connection, s: &str, pin, k: &str| -> Vec<String> {
+            order(load(c).unwrap(), s, &Last::default(), pin, Some(find(c, k).id)).iter().map(|x| x.key.api_key[5..].to_string()).collect()
+        };
+        assert_eq!(go(&c, "rotate", None, "a2"), ["a2", "a1", "b1", "b2"], "它在前，别的顺序不变");
+        assert_eq!(go(&c, "drain", None, "a2")[0], "a1", "用完再换照旧从上往下");
+        let pin = Some(Pin::Platform(find(&c, "b1").platform_id));
+        assert_eq!(go(&c, "rotate", pin, "a2")[..2], ["b1", "b2"], "指定的更靠前");
+        assert_eq!(go(&c, "rotate", pin, "b2")[..2], ["b2", "b1"]);
+        keys::set_expiry(&c, find(&c, "b1").id, &day(2)).unwrap();
+        assert_eq!(go(&c, "rotate", None, "a2")[..2], ["b1", "a2"], "快到期的更靠前");
     }
 
     #[test]

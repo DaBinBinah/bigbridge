@@ -25,6 +25,7 @@ const zh = {
   // 主页
   usingNow: "正在用 {name}",
   usingSub: "用完会自动换下一把，不用管它",
+  usingOnly: "只有这一把能用，再加一把就能自动换",
   noneTitle: "暂时没有能用的 Key",
   noneSub: "等休息的 Key 回来，或者再添加一把",
   pausedTitle: "大桥已暂停",
@@ -57,7 +58,7 @@ const zh = {
   today: "今天 {a} 次请求 · 自动换了 {b} 次",
 
   pin: "先用这个",
-  pinned: "先用",
+  pinned: "一直先用",
   pinHint: "一直先用它，不能用了才换别的",
   unpinHint: "正在一直先用它，点一下取消",
   unpinKeyHint: "正在一直先用“{name}”这把，点一下取消",
@@ -282,7 +283,7 @@ const zh = {
   // 设置
   common: "常用",
   howToUse: "Key 怎么用",
-  howToUseHint: "轮着用：每次换一把。用完再换：从上往下，用完一把再换。7 天内到期的都会先用",
+  howToUseHint: "轮着用：新对话换一把。用完再换：从上往下，用完一把再换。7 天内到期的都会先用",
   rotate: "轮着用",
   drain: "用完再换",
   remind: "Key 快到期时提醒我",
@@ -388,6 +389,7 @@ const en: Dict = {
 
   usingNow: "Using {name}",
   usingSub: "Switches to the next key by itself when one runs out",
+  usingOnly: "This is the only working key. Add another one to switch automatically",
   noneTitle: "No key can be used right now",
   noneSub: "Wait for a resting key, or add another one",
   pausedTitle: "BigBridge is paused",
@@ -420,7 +422,7 @@ const en: Dict = {
   today: "{a} requests today · switched {b} times",
 
   pin: "Use first",
-  pinned: "Pinned",
+  pinned: "Always first",
   pinHint: "Always use this one first, switch only when it can't be used",
   unpinHint: "Always used first. Click to cancel",
   unpinKeyHint: "The key “{name}” is always used first. Click to cancel",
@@ -635,7 +637,7 @@ const en: Dict = {
 
   common: "General",
   howToUse: "How keys are used",
-  howToUseHint: "Take turns: a new key each time. Use up: from the top, one by one. Keys expiring within 7 days go first",
+  howToUseHint: "Take turns: a new key per chat. Use up: top to bottom. Keys expiring within 7 days go first",
   rotate: "Take turns",
   drain: "Use up",
   remind: "Remind me before a key expires",

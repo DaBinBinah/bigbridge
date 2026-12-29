@@ -153,7 +153,7 @@ const pinCalls = () => sent("pin_first").map((a) => a.target);
 
 it("主页：点“先用这个”指定平台，不会打开抽屉；不能用的平台没有这个按钮", async () => {
   await open();
-  expect(screen.queryByText("先用")).toBeNull();
+  expect(screen.queryByText("一直先用")).toBeNull();
   await click("先用 智谱 GLM");
   await waitFor(() => expect(pinCalls()).toEqual([{ platform: 101 }]));
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -166,8 +166,8 @@ it("主页：点“先用这个”指定平台，不会打开抽屉；不能用�
 it("主页：被指定的显示“先用”标签，点它取消；同时只有一个", async () => {
   data.pinned = { platform: 102 };
   await open();
-  expect(screen.getAllByText("先用")).toHaveLength(1);
-  expect(within(screen.getByText("硅基流动").closest("li")!).getByText("先用")).toBeInTheDocument();
+  expect(screen.getAllByText("一直先用")).toHaveLength(1);
+  expect(within(screen.getByText("硅基流动").closest("li")!).getByText("一直先用")).toBeInTheDocument();
   await click("取消先用 硅基流动");
   await waitFor(() => expect(pinCalls()).toEqual([null]));
   // 指定的是某把 Key，它的平台也显示标签，并说清是哪把
@@ -175,7 +175,30 @@ it("主页：被指定的显示“先用”标签，点它取消；同时只有�
   await act(() => emit("changed"));
   const tag = await screen.findByRole("button", { name: "取消先用 智谱 GLM" });
   expect(tag).toHaveAttribute("title", "正在一直先用“小号”这把，点一下取消");
-  expect(screen.getAllByText("先用")).toHaveLength(1);
+  expect(screen.getAllByText("一直先用")).toHaveLength(1);
+});
+
+it("只有一把 Key：不说会自动换，也没有“先用这个”；主页不显示网址，点开才有", async () => {
+  data.platforms = [{ ...data.platforms[0], keys: [data.platforms[0].keys[0]] }];
+  data.pinned = { platform: 101 };
+  await open();
+  expect(screen.getByText("只有这一把能用，再加一把就能自动换")).toBeInTheDocument();
+  expect(screen.queryByText("用完会自动换下一把，不用管它")).toBeNull();
+  expect(screen.queryByRole("button", { name: /先用/ })).toBeNull();
+  expect(screen.queryByText(/open\.bigmodel\.cn/)).toBeNull();
+  await click("打开 智谱 GLM");
+  const box = within(await screen.findByRole("dialog"));
+  expect(box.getByText(/open\.bigmodel\.cn/)).toBeInTheDocument();
+  expect(box.queryByRole("button", { name: /先用/ })).toBeNull();
+});
+
+it("只有一个平台但有两把 Key：主页不显示“先用这个”，抽屉里每把 Key 有", async () => {
+  data.platforms = [data.platforms[0]];
+  await open();
+  expect(screen.getByText("用完会自动换下一把，不用管它")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /先用/ })).toBeNull();
+  await click("打开 智谱 GLM");
+  expect(within(await screen.findByRole("dialog")).getAllByText("先用这个")).toHaveLength(2);
 });
 
 it("抽屉：平台名旁边和每把 Key 旁边都有“先用这个”，再点一下取消", async () => {

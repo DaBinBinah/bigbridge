@@ -18,6 +18,7 @@ use super::select::{self, Candidate};
 use super::state::Rec;
 pub use super::state::{build_client, ProxyState};
 use super::stream::{self, Broken, Ending, Mode, Opened};
+use super::talk;
 use super::tokens::{self, Meter};
 use super::upstream_url::join_upstream_url;
 use crate::error::{msg, AppResult};
@@ -285,9 +286,11 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     let total = list.len();
     let fits: Vec<Candidate> = list.into_iter().filter(|x| api.fits(x.platform.is_claude())).collect();
     let fit_count = fits.len();
+    let talk = talk::read(&body);
+    let same = st.talks.lock().unwrap().key_of(talk, Instant::now());
     // 先挑出有这个模型的，再在它们里面排先后
     let able = fits.into_iter().filter(|x| select::model_for(&x.platform, &asked).is_some()).collect();
-    let sorted = match st.pool.get().map_err(Into::into).and_then(|c| st.order(&c, able)) {
+    let sorted = match st.pool.get().map_err(Into::into).and_then(|c| st.order(&c, able, same)) {
         Ok(v) => v,
         Err(e) => {
             rec.r.result = "unavailable".into();
@@ -320,7 +323,10 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
             continue;
         }
         let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
-        st.last_tried.lock().unwrap().set(x.key.id);
+        // 接着聊的不算轮了一次，新对话才接着往下轮
+        if same != Some(x.key.id) {
+            st.last_tried.lock().unwrap().set(x.key.id);
+        }
         rec.r.platform = x.platform.name.clone();
         rec.r.key_label = x.key.label.clone();
         rec.r.actual_model = model.clone();
@@ -335,6 +341,7 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
         let fail = match result {
             Ok(reply) => {
                 st.succeeded(x, model, started, api.kind(), permit.hand_over());
+                st.talks.lock().unwrap().set(talk, x.key.id, Instant::now());
                 let hide_usage = body.pointer("/stream_options/include_usage").and_then(Value::as_bool) != Some(true);
                 return deliver(&st, stop, api, x.clone(), model.clone(), reply, Meter::new(&out), hide_usage, rec);
             }

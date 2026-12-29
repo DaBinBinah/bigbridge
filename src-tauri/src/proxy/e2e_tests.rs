@@ -645,6 +645,46 @@ async fn t10_rotate_order_goes_across_platforms() {
     }
 }
 
+/// 接着聊：带上前面聊过的内容。
+fn talk(first: &str, turns: usize) -> Value {
+    let mut m = vec![json!({"role":"user","content":first})];
+    for i in 1..turns {
+        m.push(json!({"role":"assistant","content":format!("答{i}")}));
+        m.push(json!({"role":"user","content":format!("再问{i}")}));
+    }
+    json!({"model":"auto","messages":m})
+}
+
+#[tokio::test]
+async fn t10c_same_talk_keeps_its_key() {
+    let f = Fake::start().await;
+    let bed = Bed::new().await;
+    let (a, b, c) = ("sk-a-00000000001", "sk-b-00000000002", "sk-c-00000000003");
+    f.script(b, vec![ok("一"), ok("一"), err(429, rate_limited())]);
+    bed.platform("甲", &f, "m", &[a, b, c]);
+    let say = async |first: &str, turns| {
+        assert_eq!(bed.post("/v1/chat/completions", talk(first, turns)).await.0, 200);
+        f.keys_used().last().unwrap().clone()
+    };
+    assert_eq!(say("第一段", 1).await, a);
+    assert_eq!(say("第二段", 1).await, b, "新对话换下一把");
+    for n in 2..5 {
+        assert_eq!(say("第一段", n).await, a, "接着聊的还用原来那把");
+    }
+    assert_eq!(say("第二段", 2).await, b);
+    assert_eq!(say("第三段", 1).await, c, "中间接着聊了几次，也不会跳过谁");
+    // 原来那把限流了就换，换过去以后就一直用新的，不来回跳
+    let moved = say("第二段", 3).await;
+    assert_ne!(moved, b);
+    bed.expire_cooldown(b);
+    assert_eq!(say("第二段", 4).await, moved);
+    // 用 Claude 接口接着聊也认得
+    let mut body = talk("第一段", 3);
+    body["max_tokens"] = json!(16);
+    assert_eq!(bed.post("/v1/messages", body).await.0, 200);
+    assert_eq!(f.keys_used().last().unwrap(), a);
+}
+
 #[tokio::test]
 async fn t10b_drain_sticks_to_front_and_returns_after_recovery() {
     let f = Fake::start().await;

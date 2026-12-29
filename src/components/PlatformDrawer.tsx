@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { expiryView, fromText, saveText, type Validity } from "@/lib/expiry";
@@ -36,8 +36,14 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
             <Tile preset={p.preset} name={p.name} />
             <div className="min-w-0 flex-1">
               <Dialog.Title className="truncate text-[15px] font-semibold">{p.name}</Dialog.Title>
-              <div className="truncate text-xs text-sub" title={url}>
-                {url}
+              <div className="line-clamp-2 text-xs wrap-anywhere text-sub" title={url}>
+                {/* 太长时在 / 和 . 后面换行 */}
+                {url.match(/[^/.]*[/.]*/g)?.map((x, i) => (
+                  <Fragment key={i}>
+                    {x}
+                    <wbr />
+                  </Fragment>
+                ))}
               </div>
             </div>
             <PinButton p={p} now={now} />

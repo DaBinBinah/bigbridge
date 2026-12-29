@@ -7,7 +7,7 @@ import { PinButton } from "@/components/PinButton";
 import { PlatformDrawer } from "@/components/PlatformDrawer";
 import { Button, Card, cn, Dot, ExpiryText, Status, Switch, Tile } from "@/components/ui";
 import { api } from "@/lib/api";
-import { host, platformExpiry, platformLook, type Tone } from "@/lib/status";
+import { canUseKey, host, platformExpiry, platformLook, type Tone } from "@/lib/status";
 import { run, useData, useLang, useNow, useT } from "@/lib/store";
 import type { Page, Platform } from "@/lib/types";
 
@@ -40,7 +40,8 @@ export function Home({ go, openPort }: { go: (p: Page) => void; openPort: () => 
 /** 最上面的状态卡：正在用哪把。出问题时说清楚，按钮就是解决办法。 */
 function Now({ go, openPort }: { go: (p: Page) => void; openPort: () => void }) {
   const t = useT();
-  const { status, current } = useData();
+  const { status, current, platforms } = useData();
+  const alone = platforms.flatMap((p) => (p.enabled ? p.keys.filter((k) => canUseKey(k, Date.now())) : [])).length < 2;
   let look: [Tone, string, string];
   let button: [string, () => void] = [t("connectApps"), () => go("connect")];
   if (status.error) {
@@ -49,7 +50,7 @@ function Now({ go, openPort }: { go: (p: Page) => void; openPort: () => void }) 
   } else if (!status.running) {
     look = ["off", t("pausedTitle"), t("pausedSub")];
     button = [t("start"), () => void run(api.start)];
-  } else if (current) look = ["ok", t("usingNow", { name: `${current.platform} · ${current.keyLabel}` }), t("usingSub")];
+  } else if (current) look = ["ok", t("usingNow", { name: `${current.platform} · ${current.keyLabel}` }), t(alone ? "usingOnly" : "usingSub")];
   else look = ["rest", t("noneTitle"), t("noneSub")];
   return (
     <Card className="flex items-center gap-3 px-4 py-3">
@@ -135,11 +136,10 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
           <span className="truncate">{p.name}</span>
           <PinButton row p={p} now={now} />
         </span>
-        {/* 域名太长时只截域名，几把 Key 和提醒一直看得到 */}
-        <span className="mt-0.5 flex text-xs whitespace-pre text-sub" title={host(p.apiUrl)}>
-          <span className="truncate">{host(p.apiUrl)}</span>
-          <span className="shrink-0"> · {t("keyCount", { n: p.keys.length })}</span>
-          {warn && <span className="shrink-0 text-warn"> · {warn}</span>}
+        {/* 网址对大多数人没用，点进去再看 */}
+        <span className="mt-0.5 block truncate text-xs text-sub" title={host(p.apiUrl)}>
+          {t("keyCount", { n: p.keys.length })}
+          {warn && <span className="text-warn"> · {warn}</span>}
         </span>
       </span>
       <span className="w-[216px] shrink-0">

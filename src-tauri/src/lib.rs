@@ -1,4 +1,4 @@
-//! 大桥 BigBridge：免费 AI 额度，一座桥全接上。
+//! 大桥 BigBridge：免费 AI 额度，大桥全接上。
 
 mod app;
 mod commands;

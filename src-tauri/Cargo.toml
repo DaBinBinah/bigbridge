@@ -1,7 +1,7 @@
 [package]
 name = "bigbridge"
 version = "0.1.0"
-description = "大桥 BigBridge：免费 AI 额度，一座桥全接上"
+description = "大桥 BigBridge：免费 AI 额度，大桥全接上"
 authors = ["yedabin"]
 edition = "2021"
 publish = false

@@ -1,6 +1,6 @@
 # 大桥 BigBridge
 
-**免费 AI 额度，一座桥全接上。**
+**免费 AI 额度，大桥全接上。**
 
 > 🚧 开发中（0.1.0 雏形）。能用，但还没有正式发布，数据格式以后可能会变。
 
@@ -11,41 +11,52 @@
 
 ## 能做什么
 
-- 一个平台可以放多把 Key，限流、额度用完、失效都分开记。
-- 模型名填 `auto`，换平台时自动用那个平台的默认模型。
-- 两种用法：**轮着用**（几把一起分担），**用完再换**（先用最上面的）。
+- **粘贴一次就能用**：把平台给你的内容整段粘贴进来，网址、Key、模型、有效期自动认出来，并当场测试能不能用。
+- **自动换**：哪把 Key 限流、用完、失效或过期，就换下一把。一个平台可以放多把 Key。
+- **记得有效期**：快到期的先用，到期前 3 天和当天各提醒一次，过期自动停用。
+- **看得见用量**：今天、本周、本月、本季、今年用了多少 Token，还能生成一张图片分享出去。
 - 能看到每次请求用了哪把 Key，为什么换。
+- 点菜单栏（Windows 是右下角托盘）的图标，弹出小窗看各平台状态。
 - 支持 OpenAI 的 `/v1/chat/completions`、`/v1/responses`，Claude 的 `/v1/messages`，以及 `/v1/models`。
-
-内置：智谱 GLM、硅基流动、魔搭 ModelScope、OpenRouter、Groq、Google Gemini、Cerebras、NVIDIA、Mistral，也可以自己加。
 
 ## 安装
 
 还没有公开的下载，目前需要自己打包（见下面“自己编译”）。打包好以后：
 
-- **Mac**：打开 `.dmg`，把 BigBridge 拖进“应用程序”。没有苹果签名，发给别的电脑时，第一次打开会被拦住，要到“系统设置 → 隐私与安全性”里点“仍要打开”。需要 macOS 13 或更新。
-- **Windows、Linux**：代码按能用来写，但还没有在真机上试过。
+- **Mac**：打开 `.dmg`，把 BigBridge 拖进“应用程序”。苹果芯片和 Intel 芯片用同一个包，需要 macOS 13 或更新。没有苹果签名，第一次打开会被拦住，要到“系统设置 → 隐私与安全性”里点“仍要打开”。
+- **Windows**：双击 `BigBridge_…_x64-setup.exe`。没有微软签名，出现蓝色提示时点“更多信息 → 仍要运行”。
+- **Linux**：代码按能用来写，还没有在真机上试过。
 
 ## 放 Key
 
-1. 打开大桥，点“添加平台”，选一个平台。
-2. 去那个平台的官网申请 Key，粘贴进来，一行一把。
-3. 点“获取列表”选一个默认模型，拿不到就直接手填模型名，再点“添加”。
-4. 点开平台那一行，可以测试、改备注、关掉或更换某一把 Key。“测试”会真的发一句很短的话，会用掉一点点额度。
+1. 去平台的网页申请 Key，把它给你的内容整段复制。例如：
 
-访问国外平台需要代理时，在“设置 → 出网代理”里填。
+   ```
+   接口地址：https://api.example.com/v1
+   密钥：sk-xxxxxxxx
+   有效期：2026-12-31
+   ```
+
+2. 打开大桥，点“粘贴并识别”。少了网址或 Key，它会只问你缺的那一样。
+3. 大桥会真的发一句很短的话测试（会用掉一点点额度），通过后点“保存并使用”。
+
+一次粘贴好几个平台、好几把 Key 也可以。识别只在你的电脑上做，不联网；Key 只会发给你粘贴的那个网址。
+
+点开平台那一行，可以测试、改备注、改有效期、关掉、更换或删除某一把 Key，也可以换默认模型。
+
+访问国外平台需要代理时，在“设置 → 高级设置 → 网络代理”里填。
 
 ## 连别的软件
 
 | 要填的 | 填什么 |
 | --- | --- |
-| 地址（Base URL） | `http://127.0.0.1:8866/v1`，主页点“复制地址” |
-| API Key | 设置里的“本地访问 Key”，`bb-` 开头，点“复制” |
+| 地址（Base URL） | `http://127.0.0.1:8866/v1`，主页点“连接别的软件”，再点“一次复制三样” |
+| API Key | `bb-` 开头的那一串，在同一页 |
 | 模型名 | `auto` |
 
 用 Claude 接口的软件，地址填 `http://127.0.0.1:8866`（不带 `/v1`）。
 
-先用一条命令试试，把 `bb-你的Key` 换成你的本地访问 Key：
+先用一条命令试试，把 `bb-你的Key` 换成你自己的：
 
 ```bash
 curl http://127.0.0.1:8866/v1/chat/completions \
@@ -63,6 +74,7 @@ curl http://127.0.0.1:8866/v1/chat/completions \
 | 限流 | 这把休息一会儿，换下一把 |
 | 额度用完 | 这把休息 1 小时，换下一把 |
 | Key 失效 | 不再用它，等你更换或重新测试 |
+| Key 过期 | 到期日当天还能用，第二天 0 点起停用，换下一把 |
 | 平台没有这个模型 | 换平台，提醒你检查默认模型 |
 | 平台出错、超时、连不上 | 换平台，这个平台连续出错就先休息 |
 | 请求本身有问题 | 直接告诉你，不换 |
@@ -78,11 +90,11 @@ curl http://127.0.0.1:8866/v1/chat/completions \
   - Windows：`%APPDATA%\com.bigbridge.desktop\bigbridge.db`
   - Linux：`~/.local/share/com.bigbridge.desktop/bigbridge.db`
 - 界面、日志和请求记录里只出现遮住的 Key。记录不存聊天内容。
-- 本地访问 Key 只用来进大桥，不会发给任何平台。
+- `bb-` 开头的 Key 只用来进大桥，不会发给任何平台。
 
 ## 已知的限制
 
-- 选“Claude 格式”的自定义平台，只能给用 Claude 接口的软件用。
+- 只有 Claude 接口的平台，只能给用 Claude 接口的软件用。
 - 图片生成、语音、向量这些接口还不支持。
 
 ## 自己编译
@@ -94,11 +106,16 @@ corepack enable pnpm   # 只需一次
 pnpm install
 pnpm tauri dev         # 开发时运行
 pnpm tauri build       # 打包
+pnpm tauri build --target universal-apple-darwin   # Mac 两种芯片通用的包
 pnpm check && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-打包好的文件在 `src-tauri/target/release/bundle/`。Mac 上如果卡在做 `.dmg` 那一步，是终端没有控制“访达”的权限，改用 `CI=true pnpm tauri build` 就行，只是打开后的图标不排版。
+打包好的文件在 `src-tauri/target/release/bundle/`（通用包在 `src-tauri/target/universal-apple-darwin/release/bundle/`）。Mac 上如果卡在做 `.dmg` 那一步，是终端没有控制“访达”的权限，改用 `CI=true pnpm tauri build` 就行，只是打开后的图标不排版。
 
 ## 作者
 
 yedabin。用到的开源代码见 [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES)。
+
+- 官网：<https://bigbridge.szb123.com>
+- X（推特）：[@yedabinbinah](https://x.com/yedabinbinah)
+- GitHub：[DaBinBinah](https://github.com/DaBinBinah)

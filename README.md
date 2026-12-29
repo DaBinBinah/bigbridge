@@ -9,7 +9,7 @@
 </p>
 <p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取大桥的更新，也欢迎交流和反馈！</p>
 
-**免费 AI 额度，大桥全接上。**
+**免费 AI 额度，大桥全接上。** 官网：<https://bigbridge.szb123.com>
 
 > 🚧 开发中（0.1.0 雏形）。能用，但还没有正式发布，数据格式以后可能会变。
 
@@ -146,7 +146,6 @@ pnpm check && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 
 Made with ❤️ by **DaBin**. Questions, bug reports and ideas are welcome. Say hi on [X](https://x.com/yedabinbinah) or [open an issue](https://github.com/DaBinBinah/bigbridge/issues).
 
-- 官网 · <https://bigbridge.szb123.com>
 - GitHub · [@DaBinBinah](https://github.com/DaBinBinah)
 - X (Twitter) · [@yedabinbinah](https://x.com/yedabinbinah)
 

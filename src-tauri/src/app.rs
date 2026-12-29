@@ -12,7 +12,7 @@ use crate::secret::mask;
 use crate::store::config::{self, Settings, SettingsPatch};
 use crate::store::records::{self, TodayCounts};
 use crate::store::tokens::{self, Totals};
-use crate::store::{keys, now_ms, pin, platforms};
+use crate::store::{keys, model_list, now_ms, pin, platforms};
 
 pub struct App {
     pub st: Arc<ProxyState>,
@@ -47,6 +47,9 @@ pub struct KeyView {
 pub struct PlatformView {
     #[serde(flatten)]
     platform: platforms::Platform,
+    models: Vec<model_list::ModelView>,
+    /// 平台自己给出过列表
+    listed: bool,
     /// 平台出错正在休息，到这个时间恢复
     rest_until: Option<i64>,
     keys: Vec<KeyView>,
@@ -178,6 +181,8 @@ impl App {
                 all = others;
                 let mine: Vec<keys::PlatformKey> = mine;
                 PlatformView {
+                    models: platform.model_views(),
+                    listed: !platform.listed.is_empty(),
                     rest_until: (rest > 0).then(|| now_ms() + rest),
                     platform,
                     keys: mine.into_iter().map(key_view).collect(),
@@ -278,6 +283,8 @@ mod tests {
         assert!(!text.contains("sk-abcdefghijklmnop9f2c") && !text.contains(&local));
         assert_eq!(s["platforms"][0]["keys"][0]["masked"], "sk-a…9f2c");
         assert_eq!(s["platforms"][0]["apiUrl"], "https://a.com/v1");
+        assert_eq!(s["platforms"][0]["models"], serde_json::json!([{ "name": "m", "manual": true, "untested": false }]));
+        assert_eq!((&s["platforms"][0]["listed"], &s["platforms"][0]["modelNote"]), (&serde_json::json!(false), &serde_json::Value::Null));
         assert_eq!(s["current"]["keyLabel"], "主号");
         assert_eq!(s["address"], "http://127.0.0.1:8866/v1");
         // “先用这个”的写法和界面约定一致

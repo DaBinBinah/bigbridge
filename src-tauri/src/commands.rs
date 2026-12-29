@@ -13,7 +13,7 @@ use crate::store::platforms::{self, NewPlatform, PlatformPatch};
 use crate::store::records::{self, RequestRecord};
 use crate::store::keys::NewKey;
 use crate::store::pin::{self, Pin};
-use crate::store::{self, keys, DbPool};
+use crate::store::{self, keys, model_list, DbPool};
 
 type Conn = r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>;
 
@@ -50,16 +50,15 @@ pub struct Saved {
 #[tauri::command]
 pub fn save_platforms(app: State<App>, items: Vec<SaveItem>) -> AppResult<Saved> {
     let lang = app.settings()?.language;
-    let mut touched = vec![];
+    let (mut touched, mut saved) = (vec![], vec![]);
     let r = edit(&app, |c| {
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut out = Saved::default();
         for i in &items {
             let id = match platforms::find_same(&tx, &i.platform.api_url, &i.platform.format)? {
                 Some(p) => {
-                    let model = Some(i.platform.model.clone()).filter(|m| p.model.is_empty() && !m.is_empty());
-                    let models = Some(i.platform.models.clone()).filter(|m| !m.is_empty());
-                    platforms::update(&tx, p.id, &PlatformPatch { enabled: Some(true), model, models, ..Default::default() })?;
+                    platforms::update(&tx, p.id, &PlatformPatch { enabled: Some(true), ..Default::default() })?;
+                    model_list::take_in(&tx, p.id, &i.platform)?;
                     p.id
                 }
                 None => platforms::create(&tx, &i.platform)?,
@@ -67,7 +66,9 @@ pub fn save_platforms(app: State<App>, items: Vec<SaveItem>) -> AppResult<Saved>
             let (a, d) = keys::add_list(&tx, id, &i.keys, &lang)?;
             out.added += a;
             out.duplicate += d;
+            saved.push(id);
             if i.keys.iter().any(|k| k.ok) {
+                model_list::default_works(&tx, id, i.platform.model.trim())?;
                 touched.push(id);
             }
         }
@@ -76,6 +77,13 @@ pub fn save_platforms(app: State<App>, items: Vec<SaveItem>) -> AppResult<Saved>
     })?;
     // 刚测通过，之前的“平台出错”不算数了
     touched.into_iter().for_each(|id| app.st.breakers.force_close(id));
+    // 测试时已经拿到列表的不会再拉；没拿到的在后台补一次
+    let st = app.st.clone();
+    tauri::async_runtime::spawn(async move {
+        for id in saved {
+            let _ = models::refresh(&st, id, false).await;
+        }
+    });
     Ok(r)
 }
 
@@ -134,21 +142,39 @@ pub fn dismiss_pin_lost(app: State<App>) -> AppResult<()> {
     edit(&app, |c| pin::seen(c))
 }
 
-/// 用平台自己的 Key 拉取模型列表，并存下来。
+// ---------- 模型 ----------
+
+/// 拉取模型列表。没拿到时返回原因代号，原来的列表不动。
 #[tauri::command]
-pub async fn fetch_models(app: State<'_, App>, platform_id: i64) -> AppResult<Vec<String>> {
-    let (p, key) = {
-        let c = app.st.pool.get()?;
-        let p = platforms::get(&c, platform_id)?;
-        let mut mine: Vec<_> = keys::list_all(&c)?.into_iter().filter(|k| k.platform_id == platform_id).collect();
-        // 能用的排前面
-        mine.sort_by_key(|k| !k.usable(crate::store::now_ms()));
-        (p, mine.into_iter().next().map(|k| k.api_key))
-    };
-    let Some(key) = key else { return msg("先添加一把 Key") };
-    let list = models::fetch(&app.st.client(), &p.api_url, p.is_claude(), &key).await?;
-    edit(&app, |c| platforms::update(c, platform_id, &PlatformPatch { models: Some(list.clone()), ..Default::default() }))?;
-    Ok(list)
+pub async fn fetch_models(app: State<'_, App>, platform_id: i64, force: bool) -> AppResult<Option<&'static str>> {
+    models::refresh(&app.st, platform_id, force).await
+}
+
+/// 检查默认模型，平台上没有就自动换一个。
+#[tauri::command]
+pub async fn check_model(app: State<'_, App>, platform_id: i64) -> AppResult<()> {
+    models::check_default(&app.st, platform_id).await
+}
+
+#[tauri::command]
+pub async fn set_default_model(app: State<'_, App>, platform_id: i64, name: String) -> AppResult<&'static str> {
+    models::set_default(&app.st, platform_id, &name).await
+}
+
+#[tauri::command]
+pub async fn add_models(app: State<'_, App>, platform_id: i64, names: Vec<String>) -> AppResult<Vec<models::Added>> {
+    models::add(&app.st, platform_id, names).await
+}
+
+#[tauri::command]
+pub fn remove_model(app: State<App>, platform_id: i64, name: String) -> AppResult<()> {
+    edit(&app, |c| model_list::remove(c, platform_id, &name))
+}
+
+/// 用户看过“默认模型已换掉”的提示了。
+#[tauri::command]
+pub fn dismiss_model_note(app: State<App>, platform_id: i64) -> AppResult<()> {
+    edit(&app, |c| model_list::note_seen(c, platform_id))
 }
 
 // ---------- Key ----------

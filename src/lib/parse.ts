@@ -32,7 +32,9 @@ const KEY_ZHIPU = /(?<![A-Za-z0-9])[0-9a-f]{32}\.[A-Za-z0-9]{16}(?![A-Za-z0-9])/
 const KEY_LABELLED =
   /(?:api[\s_-]*key|auth[\s_-]*token|access[\s_-]*token|secret[\s_-]*key|\bkey|\btoken|bearer|密钥|秘钥|令牌)["'`]?\s*(?:[:=]|是|为|\s)\s*(?:bearer\s+)?["'`]?([A-Za-z0-9][A-Za-z0-9._-]{15,})/gi;
 const MODEL_LABELLED =
-  /(?:\bmodel(?:[\s_-]*(?:name|id))?|模型(?:名称|名|ID)?)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9][A-Za-z0-9._:\/-]{1,80})/gi;
+  /(?:\bmodels?(?:[\s_-]*(?:name|id|list)s?)?|模型(?:名称|名|ID|列表)?)["'`]?\s*[:=]\s*\[?\s*(?:[-*•]\s+)?["'`]?([A-Za-z0-9][A-Za-z0-9._:\/-]{1,80})(?![A-Za-z0-9._:\/(-])/gi;
+// 标签后面接着写的第二个、第三个模型：用逗号、顿号、空格隔开，或者换行一行一个
+const MODEL_NEXT = /["'`]?(\s*[,、;|]\s*|[ \t]+|[ \t]*\n\s*)(?:[-*•]\s+)?["'`]?([A-Za-z0-9][A-Za-z0-9._:\/-]{0,80})(?![A-Za-z0-9._:\/(-])(?!["'`]?\s*[:=])/y;
 const URL_RE = /https?:\/\/[A-Za-z0-9.\-\[\]:]+(?:\/[A-Za-z0-9._~%\-\/]*)?/gi;
 // 说明文档、控制台一类的网址不是接口地址
 const NOT_API = /(?:^|[./-])(?:docs?|console|dashboard|cloud|www|help|blog)\.|\/(?:docs?|keys?|apikeys?|console|login|register|pricing|tokens?|usercenter|settings|account)(?:\/|$)/i;
@@ -71,6 +73,23 @@ function hits(re: RegExp, text: string, group = 0): Hit[] {
   return [...text.matchAll(re)].map((m) => ({ at: (m.index ?? 0) + m[0].indexOf(m[group]), value: m[group] }));
 }
 
+/** 接在后面的词像不像模型名：不能是 Key、日期、数字，也不能是普通单词。 */
+function looksLikeModel(v: string, gap: string): boolean {
+  if (!/[A-Za-z]/.test(v) || /^\d+[a-z]?$/i.test(v) || /^\d{4}-\d/.test(v)) return false;
+  if (new RegExp(KEY_PREFIXED.source).test(v) || new RegExp(KEY_ZHIPU.source).test(v) || /^[0-9a-f-]{32,}$/i.test(v) || /[A-Za-z0-9]{20,}/.test(v)) return false;
+  return gap.includes("、") || /[\d\-\/]/.test(v);
+}
+
+/** 一个标签后面写的全部模型名。 */
+function modelsAfter(text: string, first: Hit): Hit[] {
+  const out = [first];
+  MODEL_NEXT.lastIndex = first.at + first.value.length;
+  for (let m = MODEL_NEXT.exec(text); m && looksLikeModel(m[2], m[1]); m = MODEL_NEXT.exec(text)) {
+    out.push({ at: MODEL_NEXT.lastIndex - m[2].length, value: m[2] });
+  }
+  return out;
+}
+
 export function parsePaste(input: string, now = new Date()): Found[] {
   const text = clean(input);
 
@@ -86,7 +105,9 @@ export function parsePaste(input: string, now = new Date()): Found[] {
     if (!keyHits.some((k) => k.value === h.value)) keyHits.push(h);
   }
   keyHits.sort((a, b) => a.at - b.at);
-  const modelHits = hits(MODEL_LABELLED, noUrl, 1);
+  const modelHits = hits(MODEL_LABELLED, noUrl, 1)
+    .flatMap((h) => modelsAfter(noUrl, h))
+    .filter((h) => !keyHits.some((k) => k.value === h.value));
   // 一行里只有一个网址或 Key 时，也算
   if (!keyHits.length) {
     for (const line of noUrl.split("\n")) {

@@ -1,4 +1,4 @@
-import type { KeyView, Platform, RequestRecord, Snapshot } from "@/lib/types";
+import type { KeyView, Model, Platform, RequestRecord, Snapshot } from "@/lib/types";
 
 let nextId = 1;
 
@@ -16,6 +16,8 @@ export const key = (over: Partial<KeyView> = {}): KeyView => ({
   ...over,
 });
 
+export const model = (name: string, over: Partial<Model> = {}): Model => ({ name, manual: false, untested: false, ...over });
+
 export const platform = (over: Partial<Platform> = {}): Platform => ({
   id: nextId++,
   preset: "zhipu",
@@ -24,7 +26,9 @@ export const platform = (over: Partial<Platform> = {}): Platform => ({
   format: "openai",
   enabled: true,
   model: "glm-4.5-flash",
-  models: ["glm-4.5-flash", "glm-4.6"],
+  models: [model("glm-4.5-flash"), model("glm-4.6")],
+  listed: true,
+  modelNote: null,
   lastError: "",
   restUntil: null,
   keys: [key()],
@@ -49,7 +53,7 @@ export function sample(now: number): Snapshot {
         name: "硅基流动",
         apiUrl: "https://api.siliconflow.cn/v1",
         model: "Qwen/Qwen3-8B",
-        models: ["Qwen/Qwen3-8B", "Qwen/Qwen3-32B", "deepseek-ai/DeepSeek-V3"],
+        models: ["Qwen/Qwen3-8B", "Qwen/Qwen3-32B", "deepseek-ai/DeepSeek-V3"].map((m) => model(m)),
         keys: [
           key({ id: 3, masked: "sk-7…3e1a", expiry: day(now, 2) }),
           key({ id: 4, label: "小号", masked: "sk-b…90cd", expiry: day(now, 183) }),

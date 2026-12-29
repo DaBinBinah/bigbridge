@@ -4,7 +4,7 @@ import { run, useData, useT } from "@/lib/store";
 import type { KeyView, Platform } from "@/lib/types";
 import { cn } from "./ui";
 
-/** “先用这个”。指定后变成“先用”标签，再点一下取消。主页上平时不显示，鼠标移上去才出来。 */
+/** “先用这个”。指定后变成“先用”标签，再点一下取消。主页上平时不显示，鼠标移上去才出来；抽屉里一直显示，带边框。 */
 export function PinButton({ p, k, now, row }: { p: Platform; k?: KeyView; now: number; row?: boolean }) {
   const t = useT();
   const { pinned } = useData();
@@ -25,8 +25,9 @@ export function PinButton({ p, k, now, row }: { p: Platform; k?: KeyView; now: n
         void run(() => api.pinFirst(on ? null : k ? { key: k.id } : { platform: p.id }));
       }}
       className={cn(
-        "shrink-0 rounded-[5px] px-1.5 py-px text-xs leading-4 whitespace-nowrap text-link",
-        on ? "bg-main-soft hover:opacity-75" : "bg-transparent hover:bg-main-soft",
+        "shrink-0 text-xs leading-4 whitespace-nowrap",
+        row ? "rounded-[5px] px-1.5 py-px" : cn("rounded-[7px] border", k ? "px-2 py-0.5" : "px-2.5 py-[5px]"),
+        on ? "border-transparent bg-main-soft text-link hover:opacity-75" : row ? "text-link hover:bg-main-soft" : "border-edge text-sub hover:text-link",
         row && !on && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
       )}
     >

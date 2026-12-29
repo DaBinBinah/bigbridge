@@ -1,9 +1,10 @@
-//! 平台表：名称、地址、格式、默认模型和模型列表。
+//! 平台表：名称、地址、格式和默认模型。模型列表怎么合并见 model_list.rs。
 
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
 
-use super::{now_ms, pin};
+use super::model_list::{Note, Own};
+use super::{model_list, now_ms, pin};
 use crate::error::{msg, AppResult};
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,7 +20,20 @@ pub struct Platform {
     pub enabled: bool,
     /// 默认模型：别的软件填 auto 时用它
     pub model: String,
-    pub models: Vec<String>,
+    /// 平台返回的模型
+    #[serde(skip)]
+    pub listed: Vec<String>,
+    /// 粘贴内容里写的和用户手动加的
+    #[serde(skip)]
+    pub own: Vec<Own>,
+    /// 上次向平台要列表的时间；0 是还没要过
+    #[serde(skip)]
+    pub models_at: i64,
+    /// 确认能用过的默认模型。和 model 不一样时，要找机会测一次
+    #[serde(skip)]
+    pub model_ok: String,
+    /// 默认模型被自动换掉了，要提示用户一次
+    pub model_note: Option<Note>,
     /// 平台级提示，目前只有 model_missing（默认模型可能不对）
     pub last_error: String,
     /// 这个平台不认“顺便告诉我用量”的参数，以后不带
@@ -38,7 +52,11 @@ impl Platform {
             format: if claude { "claude" } else { "openai" }.into(),
             enabled: true,
             model: String::new(),
-            models: vec![],
+            listed: vec![],
+            own: vec![],
+            models_at: 0,
+            model_ok: String::new(),
+            model_note: None,
             last_error: String::new(),
             no_usage: false,
         }
@@ -51,7 +69,7 @@ impl Platform {
     /// 平台提供的全部模型，默认模型排最前，不分大小写去重。
     pub fn all_models(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for m in std::iter::once(&self.model).chain(&self.models) {
+        for m in std::iter::once(&self.model).chain(&self.listed).chain(self.own.iter().map(|o| &o.name)) {
             let m = m.trim();
             if !m.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(m)) {
                 out.push(m);
@@ -69,7 +87,10 @@ pub struct NewPlatform {
     pub api_url: String,
     pub format: String,
     pub model: String,
+    /// 平台返回的模型
     pub models: Vec<String>,
+    /// 粘贴内容里写的模型
+    pub asked: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -78,12 +99,10 @@ pub struct PlatformPatch {
     pub name: Option<String>,
     pub api_url: Option<String>,
     pub enabled: Option<bool>,
-    pub model: Option<String>,
-    pub models: Option<Vec<String>>,
 }
 
 fn from_row(r: &Row) -> rusqlite::Result<Platform> {
-    Ok(Platform {
+    let mut p = Platform {
         id: r.get("id")?,
         preset: r.get("preset")?,
         name: r.get("name")?,
@@ -91,10 +110,17 @@ fn from_row(r: &Row) -> rusqlite::Result<Platform> {
         format: r.get("format")?,
         enabled: r.get("enabled")?,
         model: r.get("model")?,
-        models: serde_json::from_str(&r.get::<_, String>("models")?).unwrap_or_default(),
+        listed: serde_json::from_str(&r.get::<_, String>("models")?).unwrap_or_default(),
+        own: serde_json::from_str(&r.get::<_, String>("own_models")?).unwrap_or_default(),
+        models_at: r.get("models_at")?,
+        model_ok: r.get("model_ok")?,
+        model_note: serde_json::from_str(&r.get::<_, String>("model_note")?).ok(),
         last_error: r.get("last_error")?,
         no_usage: r.get("no_usage")?,
-    })
+    };
+    // 旧版本手填的默认模型没进列表，换成别的就找不回来了
+    p.keep_default();
+    Ok(p)
 }
 
 pub fn list(c: &Connection) -> AppResult<Vec<Platform>> {
@@ -137,19 +163,19 @@ fn clean_name(name: &str) -> AppResult<String> {
 pub fn create(c: &Connection, p: &NewPlatform) -> AppResult<i64> {
     let format = if p.format == "claude" { "claude" } else { "openai" };
     c.execute(
-        "INSERT INTO platforms(preset, name, api_url, format, model, models, created_at, sort_order)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM platforms))",
+        "INSERT INTO platforms(preset, name, api_url, format, created_at, sort_order)
+         VALUES(?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM platforms))",
         params![
             p.preset,
             clean_name(&p.name)?,
             clean_url(&p.api_url)?,
             format,
-            p.model.trim(),
-            serde_json::to_string(&p.models).unwrap_or_default(),
             now_ms()
         ],
     )?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    model_list::take_in(c, id, p)?;
+    Ok(id)
 }
 
 pub fn update(c: &Connection, id: i64, p: &PlatformPatch) -> AppResult<()> {
@@ -163,27 +189,13 @@ pub fn update(c: &Connection, id: i64, p: &PlatformPatch) -> AppResult<()> {
     if let Some(v) = p.enabled {
         cur.enabled = v;
     }
-    if let Some(v) = &p.model {
-        cur.model = v.trim().to_string();
-    }
-    if let Some(v) = &p.models {
-        cur.models = v.clone();
-    }
-    // 改了地址或默认模型，之前的“模型不存在”提示就作废
-    if p.model.is_some() || p.api_url.is_some() {
+    // 改了地址，之前的“模型不存在”提示就作废
+    if p.api_url.is_some() {
         cur.last_error.clear();
     }
     c.execute(
-        "UPDATE platforms SET name=?2, api_url=?3, enabled=?4, model=?5, models=?6, last_error=?7 WHERE id=?1",
-        params![
-            id,
-            cur.name,
-            cur.api_url,
-            cur.enabled,
-            cur.model,
-            serde_json::to_string(&cur.models).unwrap_or_default(),
-            cur.last_error
-        ],
+        "UPDATE platforms SET name=?2, api_url=?3, enabled=?4, last_error=?5 WHERE id=?1",
+        params![id, cur.name, cur.api_url, cur.enabled, cur.last_error],
     )?;
     pin::check(c)?;
     Ok(())
@@ -245,7 +257,7 @@ mod tests {
         set_last_error(&c, a, "model_missing").unwrap();
         update(&c, a, &PlatformPatch { enabled: Some(false), ..Default::default() }).unwrap();
         assert_eq!(get(&c, a).unwrap().last_error, "model_missing");
-        update(&c, a, &PlatformPatch { model: Some("m2".into()), ..Default::default() }).unwrap();
+        model_list::set_default(&c, a, "m2", true).unwrap();
         let p = get(&c, a).unwrap();
         assert_eq!((p.last_error.as_str(), p.model.as_str(), p.enabled), ("", "m2", false));
         keys::add_many(&mut c, a, "sk-123456789", "zh").unwrap();

@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import logo from "@/assets/logo.svg";
+import { useModelNotes } from "@/components/Models";
 import { cn, Dot, Segmented } from "@/components/ui";
 import { api } from "@/lib/api";
 import { run, useData, useLive, useStore, useT } from "@/lib/store";
@@ -40,7 +41,8 @@ export default function App({ tray = false }: { tray?: boolean }) {
         position="bottom-center"
         offset={14}
         duration={2600}
-        toastOptions={{ style: { background: "var(--card)", color: "var(--text)", borderColor: "var(--edge)", width: "auto", maxWidth: 440 } }}
+        // 抽屉打开时也要能点提示里的按钮
+        toastOptions={{ className: "pointer-events-auto", style: { background: "var(--card)", color: "var(--text)", borderColor: "var(--edge)", width: "auto", maxWidth: 440 } }}
       />
     </>
   );
@@ -65,6 +67,7 @@ const tabOf: Record<Page, Tab> = { home: "home", add: "home", connect: "home", r
 function Shell() {
   const t = useT();
   const { status, platforms } = useData();
+  useModelNotes(platforms);
   const [page, setPage] = useState<Page>("home");
   const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);

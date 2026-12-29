@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { NewKey, Outcome, Page, Pin, Platform, RequestRecord, SaveItem, Settings, Snapshot } from "./types";
 
-type PlatformPatch = Partial<Pick<Platform, "enabled" | "model">>;
+type PlatformPatch = Partial<Pick<Platform, "enabled">>;
+export interface AddedModel {
+  name: string;
+  result: "ok" | "missing" | "unsure" | "known";
+}
 export type Copy = "url" | "key" | "model" | "all";
 
 /** 调用后端。出错时抛出的就是可以直接给用户看的一句话。 */
@@ -16,7 +20,13 @@ export const api = {
   reorder: (ids: number[]) => invoke<void>("reorder_platforms", { ids }),
   pinFirst: (target: Pin | null) => invoke<void>("pin_first", { target }),
   dismissPinLost: () => invoke<void>("dismiss_pin_lost"),
-  fetchModels: (platformId: number) => invoke<string[]>("fetch_models", { platformId }),
+  /** 返回没拿到的原因；拿到了或不用拉是 null */
+  fetchModels: (platformId: number, force: boolean) => invoke<string | null>("fetch_models", { platformId, force }),
+  checkModel: (platformId: number) => invoke<void>("check_model", { platformId }),
+  setDefaultModel: (platformId: number, name: string) => invoke<"ok" | "missing" | "unsure">("set_default_model", { platformId, name }),
+  addModels: (platformId: number, names: string[]) => invoke<AddedModel[]>("add_models", { platformId, names }),
+  removeModel: (platformId: number, name: string) => invoke<void>("remove_model", { platformId, name }),
+  dismissModelNote: (platformId: number) => invoke<void>("dismiss_model_note", { platformId }),
   addKeys: (platformId: number, keys: NewKey[]) => invoke<[number, number]>("add_keys", { platformId, keys }),
   updateKey: (id: number, patch: { label?: string; enabled?: boolean }) => invoke<void>("update_key", { id, ...patch }),
   replaceKey: (id: number, key: NewKey) => invoke<void>("replace_key", { id, key }),

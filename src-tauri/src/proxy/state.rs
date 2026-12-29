@@ -12,7 +12,7 @@ use crate::error::{AppError, AppResult};
 use crate::store::config::{self, Settings};
 use crate::store::pin::Pin;
 use crate::store::records::{self, RequestRecord};
-use crate::store::{keys, pin, platforms, tokens, DbPool};
+use crate::store::{keys, model_list, pin, platforms, tokens, DbPool};
 
 pub struct ProxyState {
     pub pool: DbPool,
@@ -25,6 +25,8 @@ pub struct ProxyState {
     /// 上次成功的是哪把（界面显示“正在用”）
     last_ok: Mutex<Option<i64>>,
     header_timeout: Mutex<Option<Duration>>,
+    /// 拉列表和检查默认模型一次只做一件，免得同一个平台测两遍
+    pub model_job: tokio::sync::Mutex<()>,
 }
 
 pub fn build_client(s: &Settings) -> AppResult<reqwest::Client> {
@@ -56,6 +58,7 @@ impl ProxyState {
             last_tried: Mutex::default(),
             last_ok: Mutex::new(None),
             header_timeout: Mutex::new(None),
+            model_job: Default::default(),
         })
     }
 
@@ -118,7 +121,7 @@ impl ProxyState {
             let c = self.pool.get()?;
             keys::mark_ok(&c, &x.key, started)?;
             if model == x.platform.model {
-                platforms::set_last_error(&c, x.platform.id, "")?;
+                model_list::default_works(&c, x.platform.id, model)?;
             }
             Ok(())
         };

@@ -78,7 +78,7 @@ re!(
 re!(BAD_TOKEN, r"invalid token|token is invalid|token (?:has )?expired|unauthenticated|authentication (?:fail|error)|身份验证失败|鉴权失败");
 re!(
     NO_MODEL,
-    r"model[_ ]not[_ ](?:found|exist)",
+    r"model[_ ](?:not[_ ](?:found|exist|supported)|disabled)",
     r"model.{0,80}(?:does not exist|not found|not exist|decommissioned|end of life|no longer (?:available|supported)|is not (?:available|supported))",
     r"(?:invalid|unknown|no such|unsupported) model",
     r"not a valid model",
@@ -152,6 +152,16 @@ fn parse_retry_after(headers: &HeaderMap, body: &Value) -> Option<i64> {
     })
 }
 
+fn says_no_model(all: &str, codes: &[String]) -> bool {
+    NO_MODEL.is_match(all) || codes.iter().any(|c| ["1211", "20012", "model_not_found"].contains(&c.as_str()))
+}
+
+/// 平台有没有明确说“没有这个模型”。光一个 404 不算，可能是网址的问题。
+pub fn names_no_model(body: &[u8]) -> bool {
+    let (text, codes) = serde_json::from_slice(body).map_or_else(|_| (vec![message_of(body)], vec![]), |v| describe(&v));
+    says_no_model(&crate::secret::short(&[text, codes.clone()].concat().join(" | "), 2000), &codes)
+}
+
 /// 判断一次失败属于哪种情况。
 pub fn classify(status: u16, headers: &HeaderMap, body: &[u8]) -> Kind {
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -172,7 +182,7 @@ pub fn classify(status: u16, headers: &HeaderMap, body: &[u8]) -> Kind {
     if status == 401 {
         return Kind::Invalid;
     }
-    let no_model = NO_MODEL.is_match(&all) || has_code(&["1211", "20012", "model_not_found"]);
+    let no_model = says_no_model(&all, &codes);
     if matches!(status, 400 | 403 | 422) && no_model {
         return Kind::ModelMissing;
     }
@@ -263,6 +273,9 @@ mod tests {
         // 魔搭
         assert_eq!(k(400, json!({"error":{"message":"Invalid model id: x","request_id":"1"}})), Kind::ModelMissing);
         assert_eq!(k(429, json!({"errors":{"message":"You have exceeded today's quota for model x, please try again tomorrow"}})), QUOTA);
+        // 云开发
+        assert_eq!(k(403, json!({"code":"AI_MODEL_NOT_SUPPORTED","message":"x","requestId":"1"})), Kind::ModelMissing);
+        assert_eq!(k(400, json!({"code":"AI_MODEL_PARAM_INVALID","message":"messages is required"})), Kind::BadRequest);
         // Groq
         assert_eq!(k(400, json!({"error":{"message":"The model `x` has been decommissioned and is no longer supported","code":"model_decommissioned"}})), Kind::ModelMissing);
         // Gemini：用 400 表示 Key 无效，外面还包一层数组
@@ -280,6 +293,16 @@ mod tests {
         assert_eq!(k(410, json!({"title":"Gone","status":410,"detail":"The model 'x' has reached its end of life"})), Kind::ModelMissing);
         assert_eq!(classify(404, &HeaderMap::new(), b"404 page not found"), Kind::ModelMissing);
         assert_eq!(k(402, json!({"error":{"message":"This request requires more credits","code":402}})), QUOTA);
+    }
+
+    #[test]
+    fn only_a_clear_answer_means_no_such_model() {
+        for v in [json!({"error":{"message":"The model `333` does not exist"}}), json!({"code":20012,"message":"x"}), json!({"code":"AI_MODEL_NOT_SUPPORTED"})] {
+            assert!(names_no_model(v.to_string().as_bytes()), "{v}");
+        }
+        for b in ["404 page not found", "<html>404</html>", "", r#"{"error":{"message":"Not Found"}}"#] {
+            assert!(!names_no_model(b.as_bytes()), "{b}");
+        }
     }
 
     #[test]

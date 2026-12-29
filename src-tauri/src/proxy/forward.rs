@@ -74,6 +74,10 @@ impl Fail {
     pub fn text(&self) -> String {
         failure::message_of(&self.body)
     }
+    /// 平台明确说没有这个模型
+    pub fn no_such_model(&self) -> bool {
+        self.kind == Kind::ModelMissing && failure::names_no_model(&self.body)
+    }
     /// 没成功但平台也报了用量
     pub fn tokens(&self) -> i64 {
         serde_json::from_slice(&self.body).map_or(0, |v| tokens::reported(&v))

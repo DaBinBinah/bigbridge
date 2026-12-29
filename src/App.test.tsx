@@ -6,7 +6,7 @@ import App from "./App";
 import { reset } from "./lib/flow";
 import { useStore } from "./lib/store";
 import type { Outcome, Snapshot } from "./lib/types";
-import { day, records, sample } from "./test/sample";
+import { day, model, records, sample } from "./test/sample";
 
 const K1 = "sk-" + "a1B2c3D4".repeat(4);
 const K2 = "sk-" + "z9Y8x7W6".repeat(4);
@@ -18,9 +18,10 @@ let calls: [string, unknown][];
 let fail: Record<string, string>;
 let clip: string;
 let known: Record<string, string>;
+let addModel: (name: string) => string;
 let probe: (i: Probe) => Partial<Outcome>;
 
-const pass = (i: Probe): Outcome => ({ ok: true, apiUrl: i.apiUrl, format: "openai", model: i.models[0] ?? "qwen-plus", models: ["qwen-plus", "qwen-max"], ms: 800, reason: "", detail: "" });
+const pass = (i: Probe): Outcome => ({ ok: true, apiUrl: i.apiUrl, format: "openai", model: i.models[0] ?? "qwen-plus", models: ["qwen-plus", "qwen-max"], missing: [], ms: 800, reason: "", detail: "" });
 const no = (reason: string, detail = ""): Partial<Outcome> => ({ ok: false, apiUrl: URL1, format: "openai", model: "", models: [], ms: 0, reason, detail });
 
 beforeEach(() => {
@@ -29,6 +30,7 @@ beforeEach(() => {
   fail = {};
   clip = "";
   known = {};
+  addModel = () => "ok";
   probe = pass;
   reset();
   useStore.setState({ data: null, error: "" });
@@ -48,7 +50,19 @@ beforeEach(() => {
         data.platforms = sample(Date.now()).platforms;
         return { added: a.items.flatMap((i: any) => i.keys).length, duplicate: 0 };
       }
-      if (cmd === "fetch_models") return ["glm-4.5-flash", "glm-4.6"];
+      if (cmd === "fetch_models") return null;
+      const p = data.platforms.find((x) => x.id === a?.platformId);
+      if (cmd === "set_default_model") {
+        p!.model = a.name;
+        return "ok";
+      }
+      if (cmd === "add_models") {
+        return a.names.map((name: string) => {
+          const result = addModel(name);
+          if (result === "ok" || result === "unsure") p!.models.push(model(name, { manual: true, untested: result === "unsure" }));
+          return { name, result };
+        });
+      }
       if (cmd === "add_keys") return [a.keys.length, 0];
       if (cmd === "test_key") return "ok";
       if (cmd === "set_key_expiry") return null;
@@ -198,7 +212,7 @@ it("从空软件开始，点两次就能保存并可用，然后自动到连接�
   await click("保存并使用");
   expect(await screen.findByRole("heading", { name: "连接别的软件" })).toBeInTheDocument();
   expect(saved()).toEqual([
-    { preset: "", name: "example.com", apiUrl: URL1, format: "openai", model: "qwen-plus", models: ["qwen-plus", "qwen-max"], keys: [{ key: K1, expiry: "2099-12-31", ok: true }] },
+    { preset: "", name: "example.com", apiUrl: URL1, format: "openai", model: "qwen-plus", models: ["qwen-plus", "qwen-max"], asked: ["qwen-plus"], keys: [{ key: K1, expiry: "2099-12-31", ok: true }] },
   ]);
 });
 
@@ -385,7 +399,10 @@ it("抽屉里能测试、改备注、关掉、改有效期、更换", async () =
 it("再加 Key：整段粘贴能认；别的网站的内容不收", async () => {
   const box = await drawer("硅基流动");
   expect(box.getByText("Key · 3 把")).toBeInTheDocument();
-  const area = box.getByLabelText("再加几把 Key");
+  // 平时收起来，点了才展开
+  expect(box.queryByRole("textbox")).toBeNull();
+  fireEvent.click(box.getByRole("button", { name: "再加 Key" }));
+  const area = box.getByRole("textbox", { name: "再加 Key" });
   fireEvent.change(area, { target: { value: `${URL1}\n${K1}` } });
   fireEvent.click(box.getByRole("button", { name: "添加" }));
   expect(await screen.findByText(/这段内容是 api.example.com 的/)).toBeInTheDocument();
@@ -393,18 +410,118 @@ it("再加 Key：整段粘贴能认；别的网站的内容不收", async () => 
   fireEvent.change(area, { target: { value: `密钥：${K1}\n${K2} 2099-05-01到期` } });
   fireEvent.click(box.getByRole("button", { name: "添加" }));
   await waitFor(() => expect(sent("add_keys")).toEqual([{ platformId: 102, keys: [{ key: K1, expiry: "", ok: false }, { key: K2, expiry: "2099-05-01", ok: false }] }]));
-  expect(area).toHaveValue("");
+  await waitFor(() => expect(area).not.toBeInTheDocument());
 });
 
-it("默认模型能从列表里挑，也能直接填", async () => {
+const rows = (box: Awaited<ReturnType<typeof drawer>>) => box.getAllByRole("radio").map((r) => r.textContent);
+
+it("平台有 3 个模型就显示 3 个，点一下就换默认，能撤销", async () => {
+  data.platforms[0].models = ["qwen-plus", "qwen-turbo", "qwen-max"].map((m) => model(m));
+  data.platforms[0].model = "qwen-plus";
   const box = await drawer("智谱 GLM");
-  fireEvent.click(box.getByRole("button", { name: "默认模型" }));
-  fireEvent.click(await screen.findByRole("option", { name: "glm-4.6" }));
-  await waitFor(() => expect(sent("update_platform")).toEqual([{ id: 101, patch: { model: "glm-4.6" } }]));
-  fireEvent.click(box.getByRole("button", { name: "默认模型" }));
-  fireEvent.change(await screen.findByLabelText("搜索，或直接填模型名"), { target: { value: "glm-9" } });
-  fireEvent.click(await screen.findByText("就用“glm-9”"));
-  await waitFor(() => expect(sent("update_platform")).toHaveLength(2));
+  expect(box.getByText("模型 · 3 个")).toBeInTheDocument();
+  expect(rows(box)).toEqual(["qwen-plus", "qwen-turbo", "qwen-max"]);
+  expect(box.getByRole("radio", { name: "qwen-plus" })).toBeChecked();
+  expect(box.getAllByText("默认")).toHaveLength(1);
+  // 打开时问过后端要不要拉列表、默认模型对不对
+  await waitFor(() => expect([sent("fetch_models"), sent("check_model")]).toEqual([[{ platformId: 101, force: false }], [{ platformId: 101 }]]));
+  fireEvent.click(box.getByRole("radio", { name: "qwen-max" }));
+  expect(await screen.findByText("默认模型已换成 qwen-max")).toBeInTheDocument();
+  await waitFor(() => expect(box.getByRole("radio", { name: "qwen-max" })).toBeChecked());
+  fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
+  await waitFor(() => expect(box.getByRole("radio", { name: "qwen-plus" })).toBeChecked());
+  expect(sent("set_default_model").map((a) => a.name)).toEqual(["qwen-max", "qwen-plus"]);
+  // 抽屉没有被关掉；页面上也没有能随手改默认模型的输入框
+  expect(box.queryByRole("textbox")).toBeNull();
+});
+
+it("超过 5 个先显示 4 个，默认的排第一；全部展开后能搜索，搜索不会改模型", async () => {
+  data.platforms[0].models = Array.from({ length: 12 }, (_, i) => model(`m-${i + 1}`));
+  data.platforms[0].model = "m-9";
+  const box = await drawer("智谱 GLM");
+  expect(rows(box)).toEqual(["m-9", "m-1", "m-2", "m-3"]);
+  fireEvent.click(box.getByRole("button", { name: "查看全部 12 个" }));
+  expect(rows(box)).toHaveLength(12);
+  const search = box.getByLabelText("搜索模型");
+  fireEvent.change(search, { target: { value: "333" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(box.queryAllByRole("radio")).toHaveLength(0);
+  fireEvent.change(search, { target: { value: "M-1" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(rows(box)).toEqual(["m-1", "m-10", "m-11", "m-12"]);
+  expect(sent("set_default_model")).toHaveLength(0);
+});
+
+it("重新获取失败时说清楚，列表和默认都不变", async () => {
+  const box = await drawer("硅基流动");
+  const before = rows(box);
+  const button = await box.findByRole("button", { name: "重新获取" });
+  fail.fetch_models = "平台没有回应";
+  fireEvent.click(button);
+  expect(await screen.findByText("平台没有回应")).toBeInTheDocument();
+  expect(sent("fetch_models").at(-1)).toEqual({ platformId: 102, force: true });
+  expect(rows(box)).toEqual(before);
+  expect(box.getByRole("radio", { name: "Qwen/Qwen3-8B" })).toBeChecked();
+});
+
+it("平台没给列表时直接展开输入框，一次粘贴 3 个全部加上", async () => {
+  Object.assign(data.platforms[0], { listed: false, model: "qwen-plus", models: [model("qwen-plus")] });
+  const box = await drawer("智谱 GLM");
+  const area = await box.findByLabelText("这个平台没给模型列表，把模型名粘贴进来，几个一起也行");
+  expect(box.queryByRole("button", { name: "手动加模型" })).toBeNull();
+  fireEvent.change(area, { target: { value: "a-1，b-2、c-3\n a-1" } });
+  fireEvent.click(box.getByRole("button", { name: "测试并添加" }));
+  await waitFor(() => expect(rows(box)).toEqual(["qwen-plus", "a-1", "b-2", "c-3"]));
+  expect(sent("add_models")).toEqual([{ platformId: 101, names: ["a-1", "b-2", "c-3"] }]);
+  expect(box.getAllByText("刚加上")).toHaveLength(3);
+  expect(area).toHaveValue("");
+  expect(box.getByRole("radio", { name: "qwen-plus" })).toBeChecked();
+});
+
+it("加 333 被拒绝：不进列表，默认不变，名字留在框里；测不准的标“未测试”", async () => {
+  addModel = (n) => (n === "333" ? "missing" : "unsure");
+  const box = await drawer("智谱 GLM");
+  fireEvent.click(await box.findByRole("button", { name: "手动加模型" }));
+  const area = box.getByLabelText("把模型名粘贴进来，几个一起也行");
+  fireEvent.change(area, { target: { value: "333 slow-1" } });
+  fireEvent.click(box.getByRole("button", { name: "测试并添加" }));
+  expect(await box.findByText("平台上没有“333”，没有添加。请检查名字。")).toBeInTheDocument();
+  expect(area).toHaveValue("333");
+  expect(rows(box)).toEqual(["glm-4.5-flash", "glm-4.6", "slow-1"]);
+  expect(box.getByText("未测试")).toBeInTheDocument();
+  expect(box.getByRole("radio", { name: "glm-4.5-flash" })).toBeChecked();
+  expect(sent("set_default_model")).toHaveLength(0);
+});
+
+it("手动加的能删，平台给的没有删除按钮，默认的要先换", async () => {
+  data.platforms[0].models = [model("glm-4.5-flash"), model("mine", { manual: true }), model("mine-2", { manual: true })];
+  data.platforms[0].model = "mine";
+  const box = await drawer("智谱 GLM");
+  expect(box.queryByRole("button", { name: "删除 glm-4.5-flash" })).toBeNull();
+  expect(box.getByRole("button", { name: "删除 mine" })).toBeDisabled();
+  fireEvent.click(box.getByRole("button", { name: "删除 mine-2" }));
+  await waitFor(() => expect(sent("remove_model")).toEqual([{ platformId: 101, name: "mine-2" }]));
+});
+
+it("默认模型被自动换掉时提示一次", async () => {
+  data.platforms[0].modelNote = { gone: "333", now: "glm-4.6" };
+  data.platforms[1].modelNote = { gone: "444", now: "" };
+  await open();
+  expect(await screen.findByText("“智谱 GLM”上没有模型“333”，默认模型已自动换成 glm-4.6。")).toBeInTheDocument();
+  expect(screen.getByText(/没有模型“444”，已经删掉，.*手动加一个模型/)).toBeInTheDocument();
+  await act(() => emit("changed"));
+  expect(screen.getAllByText(/没有模型“333”/)).toHaveLength(1);
+  fireEvent.click(screen.getAllByRole("button", { name: "知道了" })[0]);
+  await waitFor(() => expect(sent("dismiss_model_note")).toHaveLength(1));
+});
+
+it("粘贴内容里的几个模型名全部保存，平台说没有的不存", async () => {
+  probe = (i) => (i.models[0] === "333" ? { model: "b-2", models: [], missing: ["333"] } : {});
+  await paste(`${URL1}\n${K1}\n模型：333、b-2、c-3`);
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+  expect(sent("probe_platform")[0].input.models).toEqual(["333", "b-2", "c-3"]);
+  await click("保存并使用");
+  await waitFor(() => expect(saved()[0]).toMatchObject({ model: "b-2", models: [], asked: ["b-2", "c-3"] }));
 });
 
 it("删除平台前要确认", async () => {

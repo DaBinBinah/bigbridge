@@ -18,10 +18,12 @@ use serde_json::{json, Value};
 use crate::store::platforms::{NewPlatform, PlatformPatch};
 use crate::proxy::forward::ProxyState;
 use crate::proxy::server::{start_proxy, ProxyHandle};
-use crate::store::{self, config, keys, platforms, records, DbPool};
+use crate::store::{self, config, keys, model_list, platforms, records, DbPool};
 
 /// 有效期、Token 统计、自动测试。
 mod more;
+/// 平台的模型列表和默认模型。
+mod model;
 /// 选 Key 的顺序：先用这个 → 快到期的 → 按设置来。
 mod pick;
 
@@ -227,8 +229,7 @@ impl Bed {
                 api_url: fake.url.clone(),
                 format: format.into(),
                 model: model.into(),
-                models: vec![],
-                preset: String::new(),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -788,15 +789,7 @@ async fn specific_model_only_goes_to_platforms_that_have_it() {
     let id = bed.platform("乙", &b, "model-b", &["sk-b1-00000000001"]);
     {
         let c = bed.pool.get().unwrap();
-        platforms::update(
-            &c,
-            id,
-            &PlatformPatch {
-                models: Some(vec!["model-b".into(), "Special-X".into()]),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        model_list::set_listed(&c, id, vec!["model-b".into(), "Special-X".into()]).unwrap();
     }
     for _ in 0..3 {
         assert_eq!(bed.chat("special-x").await.0, 200);

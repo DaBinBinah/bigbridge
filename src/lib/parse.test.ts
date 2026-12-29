@@ -30,3 +30,13 @@ test("句末标点不算进网址", () => { assert.equal(one(`地址是 https://
 test("无关文字", () => { assert.deepEqual(parsePaste("今天天气不错"), []); assert.deepEqual(parsePaste(""), []); });
 test("超长内容不卡", () => { const t = Date.now(); parsePaste("a-b_c.d ".repeat(20000)); assert.ok(Date.now() - t < 1000); });
 test("遮住 Key", () => { assert.ok(!maskKey(K).includes(K.slice(5, 20))); });
+test("几个模型名全部认出来", () => {
+  const all = ["qwen-plus", "qwen-turbo", "qwen3/max"];
+  for (const s of ["模型：qwen-plus、qwen-turbo、qwen3/max", "模型：qwen-plus，qwen-turbo，qwen3/max", "模型：qwen-plus qwen-turbo qwen3/max", "模型列表：\nqwen-plus\nqwen-turbo\nqwen3/max", "models:\n- qwen-plus\n- qwen-turbo\n- qwen3/max", '"models": ["qwen-plus", "qwen-turbo", "qwen3/max"]', "模型：qwen-plus\n模型：qwen-turbo\n模型：qwen3/max"])
+    assert.deepEqual(one(`https://api.example.com/v1\n${K}\n${s}\n有效期：2026-12-31`).models, all, s);
+  assert.deepEqual(one(`https://api.example.com/v1\n${K}\n模型：kimi、qwen-plus`).models, ["kimi", "qwen-plus"]);
+});
+test("模型名后面的别的内容不算模型，更不能把 Key 当成模型", () => {
+  for (const s of [`模型：qwen-plus\n${K}\n${K2}`, `模型：qwen-plus 2026-12-31 到期\n${K}`, `模型：qwen-plus key: ${K}`, `{"model":"qwen-plus","max-tokens":16,"messages":[],"apiKey":"${K}"}`, `model="qwen-plus", temperature=0.7, api_key="${K}"`, `模型：qwen-plus 128k 速度很快\n${K}`, `模型：qwen-plus\nkey: a1b2c3d4e5f6-a1b2c3d4e5f6\na1b2c3d4e5f6-a1b2c3d4e5f6\n${K}`])
+    assert.deepEqual(one(`https://api.example.com/v1\n${s}`).models, ["qwen-plus"], s);
+});

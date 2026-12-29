@@ -71,6 +71,16 @@ pub fn insert(c: &mut Connection, r: &RequestRecord) -> AppResult<()> {
     Ok(())
 }
 
+/// 这个平台最近成功用过的模型，新的在前。
+pub fn worked(c: &Connection, platform: &str) -> AppResult<Vec<String>> {
+    let mut st = c.prepare_cached(
+        "SELECT actual_model FROM request_records WHERE platform = ?1 AND result = 'ok' AND actual_model <> ''
+         GROUP BY actual_model ORDER BY MAX(id) DESC LIMIT 3",
+    )?;
+    let rows = st.query_map([platform], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
 /// 最近 200 条，新的在前。
 pub fn list_recent(c: &Connection) -> AppResult<Vec<RequestRecord>> {
     let mut st = c.prepare_cached("SELECT * FROM request_records ORDER BY id DESC")?;

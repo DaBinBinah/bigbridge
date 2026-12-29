@@ -3,6 +3,7 @@
 pub mod config;
 pub mod expiry;
 pub mod keys;
+pub mod model_list;
 pub mod pin;
 pub mod platforms;
 pub mod records;
@@ -82,6 +83,11 @@ CREATE TABLE daily_tokens (
     day    TEXT PRIMARY KEY,
     tokens INTEGER NOT NULL DEFAULT 0
 );
+", "
+ALTER TABLE platforms ADD COLUMN own_models TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE platforms ADD COLUMN models_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE platforms ADD COLUMN model_ok TEXT NOT NULL DEFAULT '';
+ALTER TABLE platforms ADD COLUMN model_note TEXT NOT NULL DEFAULT '';
 "];
 
 #[cfg(not(test))]
@@ -128,6 +134,17 @@ fn private_file(_: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// 先读再改再写的几步连着做完，中间不让别的任务插进来。已经在一整批操作里时直接做。
+pub fn together<T>(c: &Connection, f: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    if !c.is_autocommit() {
+        return f();
+    }
+    c.execute_batch("BEGIN IMMEDIATE")?;
+    let r = f();
+    c.execute_batch(if r.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    r
+}
+
 fn migrate(conn: &mut Connection, steps: &[&str]) -> AppResult<()> {
     let from: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
     if from > steps.len() {
@@ -165,6 +182,23 @@ mod tests {
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, 3);
         assert!(migrate(&mut c, &["", ""]).is_err(), "旧软件不能打开新数据库");
+    }
+
+    /// 已经装过旧版的用户：升级后原来的平台和模型都在。
+    #[test]
+    fn old_database_keeps_its_models() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate(&mut c, &MIGRATIONS[..2]).unwrap();
+        c.execute_batch(
+            "INSERT INTO platforms(id, name, api_url, model, models) VALUES(1, '甲', 'https://a.com/v1', '333', '[]');
+             INSERT INTO platforms(id, name, api_url, model, models) VALUES(2, '乙', 'https://b.com/v1', 'm1', '[\"m1\",\"m2\"]');",
+        )
+        .unwrap();
+        migrate(&mut c, MIGRATIONS).unwrap();
+        let p = platforms::list(&c).unwrap();
+        assert_eq!((p[0].model.as_str(), p[0].all_models()), ("333", vec!["333"]));
+        assert_eq!((p[1].model.as_str(), p[1].all_models()), ("m1", vec!["m1", "m2"]));
+        assert!(p.iter().all(|p| p.models_at == 0 && p.model_ok.is_empty() && p.model_note.is_none()));
     }
 
     #[cfg(unix)]

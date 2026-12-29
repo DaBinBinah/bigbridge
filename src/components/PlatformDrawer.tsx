@@ -12,13 +12,15 @@ import { run, useData, useLang, useT } from "@/lib/store";
 import type { KeyView, Platform } from "@/lib/types";
 import { ExpiryEditor } from "./ExpiryEditor";
 import { TrashIcon } from "./icons";
-import { ModelPicker } from "./ModelPicker";
+import { Models } from "./Models";
 import { PinButton } from "./PinButton";
-import { Button, Card, cn, Confirm, ExpiryText, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
+import { Button, Card, Confirm, ExpiryText, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
 
-/** 右侧抽屉：一个平台的 Key 和默认模型。 */
+/** 右侧抽屉：一个平台的 Key 和模型。 */
 export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; onClose: () => void }) {
   const t = useT();
+  const [adding, setAdding] = useState(false);
+  const url = p.apiUrl.replace(/#$/, "");
   return (
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
@@ -26,17 +28,19 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
         <Dialog.Content
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
+          // 点底部提示里的“撤销”不算点到外面
+          onInteractOutside={(e) => (e.target as Element).closest?.("[data-sonner-toaster]") && e.preventDefault()}
           className="fixed inset-y-0 right-0 z-40 flex w-[424px] flex-col gap-3.5 overflow-y-scroll bg-bg pr-2.5 pl-[18px] py-4 shadow-[-8px_0_24px_rgba(0,0,0,.14)] outline-none"
         >
           <header className="flex shrink-0 items-center gap-3">
             <Tile preset={p.preset} name={p.name} />
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <Dialog.Title className="truncate text-[15px] font-semibold">{p.name}</Dialog.Title>
-                <PinButton p={p} now={now} />
+              <Dialog.Title className="truncate text-[15px] font-semibold">{p.name}</Dialog.Title>
+              <div className="truncate text-xs text-sub" title={url}>
+                {url}
               </div>
-              <div className="truncate text-xs text-sub">{host(p.apiUrl)}</div>
             </div>
+            <PinButton p={p} now={now} />
             <Switch aria-label={t("togglePlatform", { name: p.name })} checked={p.enabled} onCheckedChange={(enabled) => run(() => api.updatePlatform(p.id, { enabled }))} />
             <Dialog.Close aria-label={t("close")} className="py-2 pl-1.5 text-sub hover:text-text">
               <X size={17} strokeWidth={1.8} />
@@ -44,7 +48,12 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
           </header>
 
           <div className="flex shrink-0 flex-col gap-1.5">
-            <h3 className="text-xs text-sub">{t("keysOf", { n: p.keys.length })}</h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs text-sub">{t("keysOf", { n: p.keys.length })}</h3>
+              <button type="button" aria-expanded={adding} className="text-xs text-link hover:opacity-75" onClick={() => setAdding(!adding)}>
+                {t(adding ? "collapse" : "moreKeys")}
+              </button>
+            </div>
             {p.keys.length ? (
               <Card>
                 <ul>
@@ -56,23 +65,10 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
             ) : (
               <p className="text-[13px] text-sub">{t("noKeys")}</p>
             )}
+            {adding && <MoreKeys p={p} onDone={() => setAdding(false)} />}
           </div>
 
-          <MoreKeys p={p} />
-
-          <div className="flex shrink-0 flex-col gap-1.5">
-            <h3 className="text-xs text-sub">{t("defaultModel")}</h3>
-            <ModelPicker
-              value={p.model}
-              models={p.models}
-              onPick={(model) => run(() => api.updatePlatform(p.id, { model }), t("saved"))}
-              onFetch={() => run(() => api.fetchModels(p.id))}
-            />
-            <p className={cn("text-xs text-sub", p.lastError === "model_missing" && "text-err")}>
-              {p.lastError === "model_missing" ? t("checkModel") : t("defaultModelHint")}
-              {p.format === "claude" && ` ${t("claudeNote")}`}
-            </p>
-          </div>
+          <Models p={p} />
 
           <div className="flex-1" />
           <Confirm
@@ -235,7 +231,7 @@ function Swap({ id, onDone }: { id: number; onDone: () => void }) {
   );
 }
 
-function MoreKeys({ p }: { p: Platform }) {
+function MoreKeys({ p, onDone }: { p: Platform; onDone: () => void }) {
   const t = useT();
   const [text, setText] = useState("");
   const add = () => {
@@ -246,17 +242,14 @@ function MoreKeys({ p }: { p: Platform }) {
     if (!keys.length) return void toast.error(t("keyNotFound"));
     void run(async () => {
       const [a, b] = await api.addKeys(p.id, keys.map((k) => ({ key: k.key, expiry: saveText(k.expiry), ok: false })));
-      setText("");
+      onDone();
       if (!a) toast.info(t("allDup"));
       else toast.success(t(b ? "addedKeysDup" : "addedKeys", { a, b }));
     });
   };
   return (
     <div className="flex shrink-0 flex-col gap-1.5">
-      <label htmlFor="more-keys" className="text-xs text-sub">
-        {t("moreKeys")}
-      </label>
-      <Textarea id="more-keys" className="h-[62px] bg-card pt-[9px]" placeholder={t("moreKeysPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} />
+      <Textarea autoFocus aria-label={t("moreKeys")} className="h-[62px] bg-card pt-[9px]" placeholder={t("moreKeysPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} />
       <Button look="main" className="self-end" disabled={!text.trim()} onClick={add}>
         {t("add")}
       </Button>

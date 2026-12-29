@@ -194,11 +194,11 @@ async fn platform_that_rejects_usage_option_is_remembered() {
 
 // ---------- 自动测试 ----------
 
-fn models(ids: &[&str]) -> Reply {
+pub fn models(ids: &[&str]) -> Reply {
     let data: Vec<Value> = ids.iter().map(|i| json!({"id":i})).collect();
     Reply::Plain(200, vec![], json!({"data":data}).to_string())
 }
-fn html(status: u16) -> Reply {
+pub fn html(status: u16) -> Reply {
     Reply::Plain(status, vec![], "<html>not found</html>".into())
 }
 

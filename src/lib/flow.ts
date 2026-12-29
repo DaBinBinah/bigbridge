@@ -31,9 +31,13 @@ export interface Draft {
   apiUrl: string;
   format: Format | "unknown";
   model: string;
+  /** 模型是用户在这里换的，就只测它 */
+  picked: boolean;
   /** 能选的模型 */
   models: string[];
-  /** 粘贴内容里写的模型 */
+  /** 平台返回的模型 */
+  listed: string[];
+  /** 粘贴内容里写的模型，去掉了平台说没有的 */
   asked: string[];
   /** 网址没有加密，等用户点“继续” */
   insecure: boolean;
@@ -72,7 +76,9 @@ function draft(f: Found): Draft {
     apiUrl: f.url,
     format: f.format,
     model: f.models[0] ?? "",
+    picked: false,
     models: f.models,
+    listed: [],
     asked: f.models,
     insecure: f.warnings.includes("insecure-http"),
     keys: f.keys.map((key) => ({ key, expiry: f.expiry[key] ?? null, found: !!f.expiry[key], known: null, test: wait })),
@@ -119,7 +125,7 @@ export async function answer(typed: string) {
       ...n,
       id: d.id,
       keys: [...d.keys.map((k) => ({ ...k, expiry: k.expiry ?? f.expiry[k.key] ?? null })), ...more],
-      asked: [...d.asked, ...n.asked],
+      asked: [...new Set([...d.asked, ...n.asked])],
       model: d.model || n.model,
     });
   } else {
@@ -169,14 +175,20 @@ export async function test(id: number) {
   if (!todo.length) return;
   patchKeys(id, todo, { test: { ...wait, state: "testing" } });
   const now = () => get().items.find((x) => x.id === id)!;
+  // 粘贴的模型还没试过哪个能用时，几个都给后端，它会挨个试
+  const chosen = () => now().picked || !now().asked.includes(now().model) || now().keys.some((k) => k.test.state === "ok");
   const one = async (k: DraftKey): Promise<Outcome | null> => {
     const { apiUrl, format, model, asked } = now();
     const r = await api
-      .probe({ apiUrl, format, key: k.key, models: model ? [model] : asked })
+      .probe({ apiUrl, format, key: k.key, models: model && chosen() ? [model] : asked })
       .catch((e): Partial<Outcome> => ({ ok: false, ms: 0, reason: "", detail: String(e), models: [] }));
     if (my !== round) return null;
     const out = r as Outcome;
-    if (out.models.length) patch(id, { models: [...new Set([...now().asked, ...out.models])] });
+    if (out.missing?.length) {
+      const left = (l: string[]) => l.filter((m) => !out.missing.includes(m));
+      patch(id, { asked: left(now().asked), models: left(now().models) });
+    }
+    if (out.models.length) patch(id, { listed: out.models, models: [...new Set([...now().asked, ...out.models])] });
     if (out.ok || REACHED.includes(out.reason)) patch(id, { apiUrl: out.apiUrl, format: out.format, model: out.model });
     patchKeys(id, [k], { test: resultOf(out) });
     return out;
@@ -202,7 +214,7 @@ export const setExpiry = (id: number, k: DraftKey, expiry: Validity) => patchKey
 export function setModel(id: number, model: string) {
   const d = get().items.find((x) => x.id === id);
   if (!d || !model || model === d.model) return;
-  patch(id, { model });
+  patch(id, { model, picked: true });
   patchKeys(id, d.keys, { test: wait });
   void test(id);
 }
@@ -221,7 +233,8 @@ export async function save(): Promise<number> {
         apiUrl: d.apiUrl,
         format: d.format === "claude" ? "claude" : "openai",
         model: d.model,
-        models: d.models,
+        models: d.listed,
+        asked: d.asked,
         keys: d.keys.map((k) => ({ key: k.key, expiry: saveText(k.expiry), ok: k.test.state === "ok" })),
       })),
     );

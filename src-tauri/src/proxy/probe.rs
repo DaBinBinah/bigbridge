@@ -44,6 +44,8 @@ pub struct Outcome {
     pub format: &'static str,
     pub model: String,
     pub models: Vec<String>,
+    /// 平台明确说没有的模型，不要存
+    pub missing: Vec<String>,
     /// 多久收到回答
     pub ms: u64,
     /// 没通过的原因代号；need_model 表示要用户告诉模型名
@@ -53,7 +55,7 @@ pub struct Outcome {
 }
 
 /// 能聊天、又可能免费的排前面。
-fn pick(list: &[String]) -> Vec<String> {
+pub fn pick(list: &[String]) -> Vec<String> {
     static NOT_CHAT: Lazy<Regex> = Lazy::new(|| {
         Regex::new(r"(?i)embed|rerank|whisper|tts|speech|audio|voice|asr|transcri|realtime|image|dall-?e|flux|diffusion|kolors|cogview|cogvideo|video|sora|veo|wan-?\d|moderation|guard|ocr|bge|bce|clip|aqa|lyria|reward").expect("regex")
     });
@@ -108,7 +110,7 @@ pub async fn probe(st: &ProxyState, i: Input) -> AppResult<Outcome> {
                     worst = o;
                 }
             };
-            let listed = models::list(&st.client(), &base, claude, &i.key).await;
+            let listed = models::list(st, &base, claude, &i.key).await;
             let list_error = match listed {
                 Ok(l) => {
                     out.models = l;
@@ -145,10 +147,13 @@ pub async fn probe(st: &ProxyState, i: Input) -> AppResult<Outcome> {
                         return Ok(out);
                     }
                     Err(f) => {
+                        if f.no_such_model() {
+                            out.missing.push(model);
+                        }
                         note(out.clone(), f.kind.code(), format!("{} {}", f.status, f.text()));
                         // 这个模型不能用就换一个；别的问题换模型也没用
                         let other_model_may_work = matches!(f.kind, Kind::ModelMissing | Kind::BadRequest | Kind::Forbidden | Kind::Quota { .. });
-                        if !other_model_may_work || out.models.is_empty() {
+                        if !other_model_may_work || (out.models.is_empty() && i.models.len() < 2) {
                             break;
                         }
                     }
@@ -160,7 +165,7 @@ pub async fn probe(st: &ProxyState, i: Input) -> AppResult<Outcome> {
 }
 
 /// 发一句很短的话，能收到回答就算通。用掉的 Token 算进总数。
-async fn say_hi(st: &ProxyState, url: &str, claude: bool, key: &str, model: &str) -> Result<(), Fail> {
+pub async fn say_hi(st: &ProxyState, url: &str, claude: bool, key: &str, model: &str) -> Result<(), Fail> {
     let body = json!({"model":model,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]});
     let x = Candidate {
         platform: platforms::Platform::draft(url, claude),

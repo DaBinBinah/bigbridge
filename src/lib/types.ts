@@ -15,6 +15,13 @@ export interface KeyView {
   expiry: string;
 }
 
+export interface Model {
+  name: string;
+  /** 用户手动加的，可以删 */
+  manual: boolean;
+  untested: boolean;
+}
+
 export interface Platform {
   id: number;
   preset: string;
@@ -23,7 +30,11 @@ export interface Platform {
   format: Format;
   enabled: boolean;
   model: string;
-  models: string[];
+  models: Model[];
+  /** 平台自己给出过模型列表 */
+  listed: boolean;
+  /** 默认模型平台上没有，被自动换掉了；now 是空的表示没有能换的 */
+  modelNote: { gone: string; now: string } | null;
   lastError: string;
   restUntil: number | null;
   keys: KeyView[];
@@ -102,7 +113,10 @@ export interface SaveItem {
   apiUrl: string;
   format: Format;
   model: string;
+  /** 平台返回的 */
   models: string[];
+  /** 粘贴内容里写的 */
+  asked: string[];
   keys: NewKey[];
 }
 
@@ -113,6 +127,8 @@ export interface Outcome {
   format: Format;
   model: string;
   models: string[];
+  /** 平台明确说没有的 */
+  missing: string[];
   ms: number;
   reason: string;
   detail: string;

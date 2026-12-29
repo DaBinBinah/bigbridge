@@ -45,6 +45,11 @@ pub fn run() {
             commands::pin_first,
             commands::dismiss_pin_lost,
             commands::fetch_models,
+            commands::check_model,
+            commands::set_default_model,
+            commands::add_models,
+            commands::remove_model,
+            commands::dismiss_model_note,
             commands::add_keys,
             commands::update_key,
             commands::replace_key,
@@ -118,6 +123,18 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::spawn(async move {
         if let Err(e) = h.state::<App>().start().await {
             tracing::warn!("{e}");
+        }
+    });
+
+    // 默认模型还没确认过能不能用的平台，打开软件后各测一次；测通过以后不再测
+    let st = handle.state::<App>().st.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let on = st.pool.get().map_err(Into::into).and_then(|c| store::platforms::list(&c)).unwrap_or_default();
+        for p in on.into_iter().filter(|p| p.enabled) {
+            if let Err(e) = proxy::models::check_default(&st, p.id).await {
+                tracing::warn!("{e}");
+            }
         }
     });
     Ok(())

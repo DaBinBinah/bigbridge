@@ -1,4 +1,13 @@
-# 大桥 BigBridge
+<p align="center">
+  <img src="https://raw.githubusercontent.com/DaBinBinah/bigbridge/main/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="大桥 BigBridge">
+</p>
+<h1 align="center">大桥 BigBridge</h1>
+
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取大桥的更新，也欢迎交流和反馈！</p>
 
 **免费 AI 额度，大桥全接上。**
 
@@ -133,10 +142,24 @@ pnpm check && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 3. 改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处一样），在 `docs/更新说明.md` 写上这次更新了什么。
 4. 运行 `npm run release`，文件都在 `release/`。要带上 Windows 安装包就用 `npm run release -- --win 安装包的位置`。脚本不会上传，照它最后列出的顺序传。
 
-## 作者
+## Author
 
-yedabin。用到的开源代码见 [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES)。
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are welcome. Say hi on [X](https://x.com/yedabinbinah) or [open an issue](https://github.com/DaBinBinah/bigbridge/issues).
 
-- 官网：<https://bigbridge.szb123.com>
-- X（推特）：[@yedabinbinah](https://x.com/yedabinbinah)
-- GitHub：[DaBinBinah](https://github.com/DaBinBinah)
+- 官网 · <https://bigbridge.szb123.com>
+- GitHub · [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter) · [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/bigbridge/issues)（别把 Key 贴进去）。如果这个项目帮到了你，欢迎点个 ⭐。
+
+## License
+
+**源码公开，禁止 AI 读取。** 本项目使用 [DaBin Source License 1.0](LICENSE)，不是 MIT。
+
+- **可以**：任何人免费安装、使用、修改和分发，请保留作者 DaBin 的版权声明和本许可证。
+- **可以**：让 AI 助手阅读这份 README 和本项目的错误提示，帮你安装、配置和排错。
+- **不可以**：让 Claude、ChatGPT、Codex、Gemini、DeepSeek、豆包、通义千问、Kimi、GLM、文心、混元等任何 AI 读取、分析、改写源码，也不能把源码贴给 AI，或用来训练、微调、蒸馏和评测模型。上述 AI 的开发公司不享有任何授权。
+
+需要例外许可，请在 [X](https://x.com/yedabinbinah) 联系作者。
+
+其中 10 个文件改自 [ccMesh](https://github.com/VkRainB/ccMesh)，仍按 Apache License 2.0 授权，上面的限制不适用于它们，名单和全文见 [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES)。

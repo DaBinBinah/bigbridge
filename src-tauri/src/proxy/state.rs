@@ -3,13 +3,16 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use rusqlite::Connection;
+
 use super::breaker::{BreakerRegistry, InboundKind};
 use super::failure::Kind;
 use super::select::{self, Candidate, Last};
 use crate::error::{AppError, AppResult};
 use crate::store::config::{self, Settings};
+use crate::store::pin::Pin;
 use crate::store::records::{self, RequestRecord};
-use crate::store::{keys, platforms, tokens, DbPool};
+use crate::store::{keys, pin, platforms, tokens, DbPool};
 
 pub struct ProxyState {
     pub pool: DbPool,
@@ -17,7 +20,7 @@ pub struct ProxyState {
     /// 有变化时通知界面刷新
     notify: Arc<dyn Fn() + Send + Sync>,
     client: RwLock<reqwest::Client>,
-    /// 轮着用：上次试的是哪把
+    /// 轮流时用：上次试的是哪把
     pub last_tried: Mutex<Last>,
     /// 上次成功的是哪把（界面显示“正在用”）
     last_ok: Mutex<Option<i64>>,
@@ -76,12 +79,30 @@ impl ProxyState {
         *self.header_timeout.lock().unwrap() = Some(d);
     }
 
+    /// 按现在的指定和设置排先后。指定的那个刚过期时顺便取消。
+    pub fn order(&self, c: &Connection, list: Vec<Candidate>) -> AppResult<Vec<Candidate>> {
+        if pin::check(c)? {
+            self.changed();
+        }
+        let strategy = config::settings(c)?.strategy;
+        Ok(select::order(list, &strategy, &self.last_tried.lock().unwrap(), pin::get(c)?))
+    }
+
+    /// 点了“先用这个”，或者取消。
+    pub fn pin(&self, to: Option<Pin>) -> AppResult<()> {
+        pin::set(&*self.pool.get()?, to)?;
+        // “正在用”马上换成接下来会用的那把
+        *self.last_ok.lock().unwrap() = None;
+        self.changed();
+        Ok(())
+    }
+
     /// 正在用哪把：上次成功且现在还能用的；没有就是接下来会用的那把。
     pub fn current(&self) -> AppResult<Option<Candidate>> {
         let c = self.pool.get()?;
         let now = crate::store::now_ms();
-        let strategy = config::settings(&c)?.strategy;
-        let usable: Vec<Candidate> = select::order(select::load(&c)?, &strategy, *self.last_tried.lock().unwrap())
+        let usable: Vec<Candidate> = self
+            .order(&c, select::load(&c)?)?
             .into_iter()
             .filter(|x| x.key.usable(now) && self.breakers.remaining(x.platform.id, Instant::now()).is_zero())
             .collect();

@@ -129,6 +129,63 @@ it("点开关只改开关，不会打开抽屉；能暂停", async () => {
   await waitFor(() => expect(sent("stop_server")).toHaveLength(1));
 });
 
+// ---------- 先用这个 ----------
+
+const pinCalls = () => sent("pin_first").map((a) => a.target);
+
+it("主页：点“先用这个”指定平台，不会打开抽屉；不能用的平台没有这个按钮", async () => {
+  await open();
+  expect(screen.queryByText("先用")).toBeNull();
+  await click("先用 智谱 GLM");
+  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 101 }]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // 休息中的会自己回来，可以指定；过期的和关掉的不行
+  expect(button("先用 OpenRouter")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "先用 Groq" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "先用 魔搭 ModelScope" })).toBeNull();
+});
+
+it("主页：被指定的显示“先用”标签，点它取消；同时只有一个", async () => {
+  data.pinned = { platform: 102 };
+  await open();
+  expect(screen.getAllByText("先用")).toHaveLength(1);
+  expect(within(screen.getByText("硅基流动").closest("li")!).getByText("先用")).toBeInTheDocument();
+  await click("取消先用 硅基流动");
+  await waitFor(() => expect(pinCalls()).toEqual([null]));
+  // 指定的是某把 Key，它的平台也显示标签，并说清是哪把
+  data.pinned = { key: 2 };
+  await act(() => emit("changed"));
+  const tag = await screen.findByRole("button", { name: "取消先用 智谱 GLM" });
+  expect(tag).toHaveAttribute("title", "正在一直先用“小号”这把，点一下取消");
+  expect(screen.getAllByText("先用")).toHaveLength(1);
+});
+
+it("抽屉：平台名旁边和每把 Key 旁边都有“先用这个”，再点一下取消", async () => {
+  data.platforms[1].keys[2].enabled = false;
+  const box = await drawer("硅基流动");
+  expect(box.getAllByText("先用这个")).toHaveLength(3);
+  fireEvent.click(box.getByRole("button", { name: "先用 硅基流动" }));
+  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 102 }]));
+  data.pinned = { key: 4 };
+  fireEvent.click(box.getByRole("button", { name: "先用 小号" }));
+  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 102 }, { key: 4 }]));
+  const on = await box.findByRole("button", { name: "取消先用 小号" });
+  expect(on).toHaveAttribute("aria-pressed", "true");
+  expect(box.getByRole("button", { name: "先用 硅基流动" })).toBeInTheDocument();
+  fireEvent.click(on);
+  await waitFor(() => expect(pinCalls()).toEqual([{ platform: 102 }, { key: 4 }, null]));
+});
+
+it("指定被自动取消时主页提示一次，点“知道了”就没了", async () => {
+  data.pinLost = { name: "Groq 主号", reason: "expired" };
+  await open();
+  expect(screen.getByText("“Groq 主号”过期了，已取消“先用”。")).toBeInTheDocument();
+  data.pinLost = null;
+  await click("知道了");
+  await waitFor(() => expect(screen.queryByText(/已取消“先用”/)).toBeNull());
+  expect(sent("dismiss_pin_lost")).toHaveLength(1);
+});
+
 // ---------- 粘贴 ----------
 
 it("从空软件开始，点两次就能保存并可用，然后自动到连接页", async () => {

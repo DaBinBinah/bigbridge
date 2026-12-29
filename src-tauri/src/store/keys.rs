@@ -5,7 +5,7 @@ use std::fmt;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Deserialize;
 
-use super::{expiry, now_ms};
+use super::{expiry, now_ms, pin};
 use crate::error::{msg, AppResult};
 use crate::secret::{mask, short};
 
@@ -214,6 +214,7 @@ pub fn set_expiry(c: &Connection, id: i64, text: &str) -> AppResult<()> {
         "UPDATE platform_keys SET expiry=?2, reminded=?3, expired_noted=?4 WHERE id=?1",
         params![id, e, remind_stage(&e), expiry::expired(&e, expiry::wall(now_ms()))],
     )?;
+    pin::check(c)?;
     Ok(())
 }
 
@@ -257,6 +258,7 @@ pub fn update(c: &Connection, id: i64, label: Option<&str>, enabled: Option<bool
     }
     if let Some(e) = enabled {
         c.execute("UPDATE platform_keys SET enabled=?2 WHERE id=?1", params![id, e])?;
+        pin::check(c)?;
     }
     Ok(())
 }
@@ -277,7 +279,9 @@ pub fn replace(c: &Connection, id: i64, text: &str, new_expiry: &str) -> AppResu
 }
 
 pub fn delete(c: &Connection, id: i64) -> AppResult<()> {
+    pin::deleting(c, pin::Pin::Key(id))?;
     c.execute("DELETE FROM platform_keys WHERE id = ?1", [id])?;
+    pin::check(c)?;
     Ok(())
 }
 

@@ -13,6 +13,7 @@ import type { KeyView, Platform } from "@/lib/types";
 import { ExpiryEditor } from "./ExpiryEditor";
 import { TrashIcon } from "./icons";
 import { ModelPicker } from "./ModelPicker";
+import { PinButton } from "./PinButton";
 import { Button, Card, cn, Confirm, ExpiryText, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
 
 /** 右侧抽屉：一个平台的 Key 和默认模型。 */
@@ -30,7 +31,10 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
           <header className="flex shrink-0 items-center gap-3">
             <Tile preset={p.preset} name={p.name} />
             <div className="min-w-0 flex-1">
-              <Dialog.Title className="truncate text-[15px] font-semibold">{p.name}</Dialog.Title>
+              <div className="flex items-center gap-1.5">
+                <Dialog.Title className="truncate text-[15px] font-semibold">{p.name}</Dialog.Title>
+                <PinButton p={p} now={now} />
+              </div>
               <div className="truncate text-xs text-sub">{host(p.apiUrl)}</div>
             </div>
             <Switch aria-label={t("togglePlatform", { name: p.name })} checked={p.enabled} onCheckedChange={(enabled) => run(() => api.updatePlatform(p.id, { enabled }))} />
@@ -45,7 +49,7 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
               <Card>
                 <ul>
                   {p.keys.map((k) => (
-                    <KeyRow key={k.id} k={k} now={now} />
+                    <KeyRow key={k.id} p={p} k={k} now={now} />
                   ))}
                 </ul>
               </Card>
@@ -90,7 +94,7 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
   );
 }
 
-function KeyRow({ k, now }: { k: KeyView; now: number }) {
+function KeyRow({ p, k, now }: { p: Platform; k: KeyView; now: number }) {
   const t = useT();
   const lang = useLang();
   const using = useData().current?.keyId === k.id;
@@ -158,6 +162,7 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
               />
             )}
             <span className="shrink-0 font-mono text-xs text-sub">{k.masked}</span>
+            <PinButton p={p} k={k} now={now} />
           </div>
           <div className="mt-[3px] flex items-center gap-2.5">
             {left && !gone && !dead && k.enabled ? (

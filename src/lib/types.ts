@@ -49,10 +49,16 @@ export interface Totals {
   all: number;
 }
 
+/** “先用这个”指定的平台或 Key，两个里只有一个 */
+export type Pin = { platform: number; key?: undefined } | { key: number; platform?: undefined };
+
 export interface Snapshot {
   platforms: Platform[];
   status: { running: boolean; error: string };
   current: { platform: string; keyLabel: string; keyId: number } | null;
+  pinned: Pin | null;
+  /** 指定被自动取消了，看过后清掉 */
+  pinLost: { name: string; reason: "expired" | "off" | "deleted" | "empty" } | null;
   settings: Settings;
   today: { requests: number; switches: number };
   tokens: Totals;

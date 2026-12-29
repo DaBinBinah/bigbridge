@@ -3,6 +3,7 @@ import { DragDropProvider } from "@dnd-kit/react";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { ChevronRight, GripVertical, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
+import { PinButton } from "@/components/PinButton";
 import { PlatformDrawer } from "@/components/PlatformDrawer";
 import { Button, Card, cn, Dot, ExpiryText, Status, Switch, Tile } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -19,6 +20,7 @@ export function Home({ go, openPort }: { go: (p: Page) => void; openPort: () => 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-5 pb-4">
       <Now go={go} openPort={openPort} />
+      <PinLost />
       {/* 平台少时卡片跟着变短，多了在卡片里滚动 */}
       <div className="mt-3 flex min-h-0 flex-col">
         <List platforms={d.platforms} now={now} onOpen={setOpenId} />
@@ -63,6 +65,21 @@ function Now({ go, openPort }: { go: (p: Page) => void; openPort: () => void }) 
   );
 }
 
+/** “先用”被自动取消时说一声，点“知道了”就不再出现。 */
+function PinLost() {
+  const t = useT();
+  const lost = useData().pinLost;
+  if (!lost) return null;
+  return (
+    <div role="status" className="mt-3 flex shrink-0 items-center gap-3 rounded-[10px] bg-main-soft py-1 pr-2 pl-4 text-[13px]">
+      <span className="min-w-0 flex-1 py-1">{t(`lost_${lost.reason}`, { name: lost.name })}</span>
+      <Button look="text" size="tiny" className="py-1" onClick={() => run(api.dismissPinLost)}>
+        {t("allKnown")}
+      </Button>
+    </div>
+  );
+}
+
 function List({ platforms, now, onOpen }: { platforms: Platform[]; now: number; onOpen: (id: number) => void }) {
   // 拖动时先在界面上动，松手后再保存
   const [order, setOrder] = useState(platforms.map((p) => p.id));
@@ -100,7 +117,7 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
     <li
       ref={ref}
       onClick={onOpen}
-      className={cn("box-content flex h-[66px] items-center gap-3 border-t border-line bg-card pr-3.5 transition-colors first:border-0 hover:bg-hover", isDragging && "bg-hover opacity-90")}
+      className={cn("group box-content flex h-[66px] items-center gap-3 border-t border-line bg-card pr-3.5 transition-colors first:border-0 hover:bg-hover", isDragging && "bg-hover opacity-90")}
     >
       <button
         ref={handleRef}
@@ -114,7 +131,10 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
       </button>
       <Tile preset={p.preset} name={p.name} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{p.name}</span>
+        <span className="flex items-center gap-1.5">
+          <span className="truncate">{p.name}</span>
+          <PinButton row p={p} now={now} />
+        </span>
         {/* 域名太长时只截域名，几把 Key 和提醒一直看得到 */}
         <span className="mt-0.5 flex text-xs whitespace-pre text-sub" title={host(p.apiUrl)}>
           <span className="truncate">{host(p.apiUrl)}</span>

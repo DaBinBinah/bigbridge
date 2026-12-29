@@ -5,12 +5,12 @@ use crate::store::{expiry, now_ms, set_clock_offset, tokens};
 const DAY: i64 = 24 * 3600 * 1000;
 
 /// 从今天起第 n 天的日期。
-fn day(n: i64) -> String {
+pub fn day(n: i64) -> String {
     (expiry::wall(now_ms()).date() + chrono::Duration::days(n)).to_string()
 }
 
 impl Bed {
-    fn expiry(&self, raw: &str, e: &str) {
+    pub fn expiry(&self, raw: &str, e: &str) {
         let id = self.key(raw).id;
         keys::set_expiry(&self.pool.get().unwrap(), id, e).unwrap();
     }

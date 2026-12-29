@@ -12,7 +12,7 @@ use crate::secret::mask;
 use crate::store::config::{self, Settings, SettingsPatch};
 use crate::store::records::{self, TodayCounts};
 use crate::store::tokens::{self, Totals};
-use crate::store::{keys, now_ms, platforms};
+use crate::store::{keys, now_ms, pin, platforms};
 
 pub struct App {
     pub st: Arc<ProxyState>,
@@ -67,6 +67,10 @@ pub struct Snapshot {
     platforms: Vec<PlatformView>,
     status: Status,
     current: Option<Current>,
+    /// 用户点了“先用这个”的平台或 Key
+    pinned: Option<pin::Pin>,
+    /// 指定被自动取消了，主页要提示一次
+    pin_lost: Option<pin::Lost>,
     settings: Settings,
     today: TodayCounts,
     tokens: Totals,
@@ -185,6 +189,8 @@ impl App {
             platforms,
             status: self.status(),
             current,
+            pinned: pin::get(&c)?,
+            pin_lost: pin::lost(&c)?,
             today: records::today(&c)?,
             tokens: tokens::totals(&c)?,
             connected: config::get_value(&c, config::CONNECTED)?.is_some(),
@@ -274,5 +280,16 @@ mod tests {
         assert_eq!(s["platforms"][0]["apiUrl"], "https://a.com/v1");
         assert_eq!(s["current"]["keyLabel"], "主号");
         assert_eq!(s["address"], "http://127.0.0.1:8866/v1");
+        // “先用这个”的写法和界面约定一致
+        assert!(s["pinned"].is_null() && s["pinLost"].is_null());
+        let (p, k) = (s["platforms"][0]["id"].clone(), s["platforms"][0]["keys"][0]["id"].clone());
+        for pin in [serde_json::json!({ "platform": p }), serde_json::json!({ "key": k })] {
+            app.st.pin(serde_json::from_value(pin.clone()).unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(app.snapshot().unwrap()).unwrap()["pinned"], pin);
+        }
+        keys::delete(&app.st.pool.get().unwrap(), k.as_i64().unwrap()).unwrap();
+        let s = serde_json::to_value(app.snapshot().unwrap()).unwrap();
+        assert!(s["pinned"].is_null());
+        assert_eq!(s["pinLost"], serde_json::json!({ "name": "甲 主号", "reason": "deleted" }));
     }
 }

@@ -21,6 +21,9 @@ export function howLong(ms: number, t: T): string {
 export const restLeft = (k: KeyView, now: number) => Math.max(0, (k.cooldownUntil ?? 0) - now);
 export const keyExpired = (k: KeyView, now: number) => isExpired(fromText(k.expiry), new Date(now));
 
+/** 开着、没过期、没失效。正在休息的也算，它会自己回来。 */
+export const canUseKey = (k: KeyView, now: number) => k.enabled && k.status !== "invalid" && !keyExpired(k, now);
+
 /** 平台那一行的状态。short 是托盘小窗里的短写法。 */
 export function platformLook(p: Platform, now: number, t: T, short = false): Look {
   const on = p.keys.filter((k) => k.enabled);

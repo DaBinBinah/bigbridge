@@ -3,7 +3,7 @@
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
 
-use super::now_ms;
+use super::{now_ms, pin};
 use crate::error::{msg, AppResult};
 
 #[derive(Debug, Clone, Serialize)]
@@ -185,6 +185,7 @@ pub fn update(c: &Connection, id: i64, p: &PlatformPatch) -> AppResult<()> {
             cur.last_error
         ],
     )?;
+    pin::check(c)?;
     Ok(())
 }
 
@@ -211,6 +212,7 @@ pub fn find_same(c: &Connection, url: &str, format: &str) -> AppResult<Option<Pl
 }
 
 pub fn delete(c: &Connection, id: i64) -> AppResult<()> {
+    pin::deleting(c, pin::Pin::Platform(id))?;
     c.execute("DELETE FROM platforms WHERE id = ?1", [id])?;
     Ok(())
 }

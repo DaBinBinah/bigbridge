@@ -75,6 +75,8 @@ export function sample(now: number): Snapshot {
     ],
     status: { running: true, error: "" },
     current: { platform: "智谱 GLM", keyLabel: "主号", keyId: 1 },
+    pinned: null,
+    pinLost: null,
     settings: { port: 8866, closeToTray: true, remindExpiry: true, proxyEnabled: false, proxyUrl: "", language: "zh", theme: "system", strategy: "rotate" },
     today: { requests: 128, switches: 6 },
     tokens: { today: 86_400, week: 152_000, month: 1_860_000, quarter: 5_200_000, year: 13_400_000, all: 13_400_000 },

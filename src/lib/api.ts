@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NewKey, Outcome, Page, Platform, RequestRecord, SaveItem, Settings, Snapshot } from "./types";
+import type { NewKey, Outcome, Page, Pin, Platform, RequestRecord, SaveItem, Settings, Snapshot } from "./types";
 
 type PlatformPatch = Partial<Pick<Platform, "enabled" | "model">>;
 export type Copy = "url" | "key" | "model" | "all";
@@ -14,6 +14,8 @@ export const api = {
   updatePlatform: (id: number, patch: PlatformPatch) => invoke<void>("update_platform", { id, patch }),
   deletePlatform: (id: number) => invoke<void>("delete_platform", { id }),
   reorder: (ids: number[]) => invoke<void>("reorder_platforms", { ids }),
+  pinFirst: (target: Pin | null) => invoke<void>("pin_first", { target }),
+  dismissPinLost: () => invoke<void>("dismiss_pin_lost"),
   fetchModels: (platformId: number) => invoke<string[]>("fetch_models", { platformId }),
   addKeys: (platformId: number, keys: NewKey[]) => invoke<[number, number]>("add_keys", { platformId, keys }),
   updateKey: (id: number, patch: { label?: string; enabled?: boolean }) => invoke<void>("update_key", { id, ...patch }),

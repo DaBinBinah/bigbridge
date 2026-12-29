@@ -56,6 +56,18 @@ const zh = {
   togglePlatform: "启用 {name}",
   today: "今天 {a} 次请求 · 自动换了 {b} 次",
 
+  pin: "先用这个",
+  pinned: "先用",
+  pinHint: "一直先用它，不能用了才换别的",
+  unpinHint: "正在一直先用它，点一下取消",
+  unpinKeyHint: "正在一直先用“{name}”这把，点一下取消",
+  pinOf: "先用 {name}",
+  unpinOf: "取消先用 {name}",
+  lost_expired: "“{name}”过期了，已取消“先用”。",
+  lost_off: "“{name}”关闭了，已取消“先用”。",
+  lost_deleted: "“{name}”删除了，已取消“先用”。",
+  lost_empty: "“{name}”里没有 Key 了，已取消“先用”。",
+
   // 粘贴
   addPlatform: "添加平台",
   welcome: "粘贴一次，就能用",
@@ -245,7 +257,7 @@ const zh = {
   // 设置
   common: "常用",
   howToUse: "Key 怎么用",
-  howToUseHint: "轮着用：每次换一把。用完再换：先用完一把。快到期的都会先用。",
+  howToUseHint: "轮着用：每次换一把。用完再换：从上往下，用完一把再换。7 天内到期的都会先用。",
   rotate: "轮着用",
   drain: "用完再换",
   remind: "Key 快到期时提醒我",
@@ -352,6 +364,18 @@ const en: Dict = {
   openPlatform: "Open {name}",
   togglePlatform: "Enable {name}",
   today: "{a} requests today · switched {b} times",
+
+  pin: "Use first",
+  pinned: "Pinned",
+  pinHint: "Always use this one first, switch only when it can't be used",
+  unpinHint: "Always used first. Click to cancel",
+  unpinKeyHint: "The key “{name}” is always used first. Click to cancel",
+  pinOf: "Use {name} first",
+  unpinOf: "Stop using {name} first",
+  lost_expired: "“{name}” has expired and is no longer used first.",
+  lost_off: "“{name}” was turned off and is no longer used first.",
+  lost_deleted: "“{name}” was deleted and is no longer used first.",
+  lost_empty: "“{name}” has no keys left and is no longer used first.",
 
   addPlatform: "Add platform",
   welcome: "Paste once and go",
@@ -532,7 +556,7 @@ const en: Dict = {
 
   common: "General",
   howToUse: "How keys are used",
-  howToUseHint: "Take turns: a new key each time. Use up: finish one first. Expiring keys always go first.",
+  howToUseHint: "Take turns: a new key each time. Use up: from the top, one by one. Keys expiring within 7 days go first.",
   rotate: "Take turns",
   drain: "Use up",
   remind: "Remind me before a key expires",

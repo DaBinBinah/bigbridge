@@ -1,15 +1,18 @@
-//! 选 Key 的顺序。
+//! 选 Key 的顺序。每次请求都从头排一遍，前面的不能用才轮到后面的：
 //!
-//! - 轮着用：跨平台交错排（甲1、乙1、甲2……），从上次用过的下一把开始绕圈。
-//! - 用完再换：按列表从上到下，永远用最靠前的可用 Key。
-//!
-//! 两种用法都一样：7 天内到期的先用，它们都不能用了才轮到别的。
+//! 1. 用户点了“先用这个”的平台或 Key；是平台时，它的几把 Key 之间按第 2、3 条排。
+//! 2. 7 天内到期的：谁先到期谁先用，同一天到期的轮流。两种用法都一样。
+//! 3. 其他的按设置来。轮着用：跨平台交错（甲1、乙1、甲2……），从上次用过的下一把开始绕圈；
+//!    用完再换：按列表从上到下。
 
-use chrono::NaiveDateTime;
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::NaiveDate;
 use rusqlite::Connection;
 
 use crate::error::AppResult;
 use crate::store::keys::{self, PlatformKey};
+use crate::store::pin::Pin;
 use crate::store::platforms::{self, Platform};
 use crate::store::{expiry, now_ms};
 
@@ -18,20 +21,21 @@ use crate::store::{expiry, now_ms};
 pub struct Candidate {
     pub platform: Platform,
     pub key: PlatformKey,
-    /// 快到期时是停用的时刻；不快到期是 None
-    pub soon: Option<NaiveDateTime>,
+    /// 快到期时是到期那天；不快到期是 None
+    pub soon: Option<NaiveDate>,
 }
 
-/// 上次试的是哪把。快到期的和其他的分开记，来回切换时各自接着轮。
-#[derive(Clone, Copy, Default)]
+/// 每把 Key 上次是第几个被试的。几把轮流时，从它们当中最近试过的下一把开始。
+#[derive(Default)]
 pub struct Last {
-    soon: Option<i64>,
-    other: Option<i64>,
+    count: u64,
+    at: HashMap<i64, u64>,
 }
 
 impl Last {
-    pub fn set(&mut self, x: &Candidate) {
-        *(if x.soon.is_some() { &mut self.soon } else { &mut self.other }) = Some(x.key.id);
+    pub fn set(&mut self, key_id: i64) {
+        self.count += 1;
+        self.at.insert(key_id, self.count);
     }
 }
 
@@ -49,19 +53,33 @@ pub fn load(c: &Connection) -> AppResult<Vec<Candidate>> {
 }
 
 /// 排出本次尝试的先后顺序。
-pub fn order(list: Vec<Candidate>, strategy: &str, last: Last) -> Vec<Candidate> {
-    let (mut soon, other): (Vec<_>, Vec<_>) = list.into_iter().partition(|c| c.soon.is_some());
-    if strategy == "drain" {
-        // 最早到期的先用；同一天到期的按列表顺序
-        soon.sort_by_key(|c| c.soon);
-        return [soon, other].concat();
-    }
-    [take_turns(soon, last.soon), take_turns(other, last.other)].concat()
+pub fn order(list: Vec<Candidate>, strategy: &str, last: &Last, pin: Option<Pin>) -> Vec<Candidate> {
+    let (first, others): (Vec<_>, Vec<_>) = list.into_iter().partition(|x| match pin {
+        Some(Pin::Platform(id)) => x.platform.id == id,
+        Some(Pin::Key(id)) => x.key.id == id,
+        None => false,
+    });
+    [by_rule(first, strategy, last), by_rule(others, strategy, last)].concat()
 }
 
-fn take_turns(list: Vec<Candidate>, last: Option<i64>) -> Vec<Candidate> {
+/// 快到期的在前，其他的在后。
+fn by_rule(list: Vec<Candidate>, strategy: &str, last: &Last) -> Vec<Candidate> {
+    let mut soon: BTreeMap<NaiveDate, Vec<Candidate>> = BTreeMap::new();
+    let mut other = Vec::new();
+    for x in list {
+        match x.soon {
+            Some(d) => soon.entry(d).or_default().push(x),
+            None => other.push(x),
+        }
+    }
+    let mut out: Vec<Candidate> = soon.into_values().flat_map(|same_day| take_turns(same_day, last)).collect();
+    out.extend(if strategy == "drain" { other } else { take_turns(other, last) });
+    out
+}
+
+fn take_turns(list: Vec<Candidate>, last: &Last) -> Vec<Candidate> {
     // 每把 Key 在自己平台里排第几：先按这个排，再按平台顺序（稳定排序保持原顺序）
-    let mut nth = std::collections::HashMap::new();
+    let mut nth = HashMap::new();
     let mut ranked: Vec<(usize, Candidate)> = list
         .into_iter()
         .map(|c| {
@@ -72,7 +90,8 @@ fn take_turns(list: Vec<Candidate>, last: Option<i64>) -> Vec<Candidate> {
         .collect();
     ranked.sort_by_key(|(n, _)| *n);
     let mut out: Vec<Candidate> = ranked.into_iter().map(|(_, c)| c).collect();
-    if let Some(i) = last.and_then(|id| out.iter().position(|c| c.key.id == id)) {
+    let newest = out.iter().enumerate().filter_map(|(i, c)| Some((last.at.get(&c.key.id)?, i))).max();
+    if let Some((_, i)) = newest {
         let len = out.len();
         out.rotate_left((i + 1) % len);
     }
@@ -102,51 +121,107 @@ mod tests {
     use super::*;
     use crate::store::{platforms::NewPlatform, test_pool};
 
+    /// 按“平台名、几把 Key”建好数据。
+    fn setup(c: &mut Connection, all: &[(&str, &str)]) {
+        for (name, ks) in all {
+            let id = platforms::create(c, &NewPlatform { name: (*name).into(), api_url: "https://a.com".into(), ..Default::default() }).unwrap();
+            keys::add_many(c, id, ks, "zh").unwrap();
+        }
+    }
+    fn find(c: &Connection, k: &str) -> PlatformKey {
+        keys::list_all(c).unwrap().into_iter().find(|x| x.api_key.ends_with(k)).unwrap()
+    }
+    fn day(n: u64) -> String {
+        (expiry::wall(now_ms()).date() + chrono::Days::new(n)).to_string()
+    }
+    fn names(c: &Connection, strategy: &str, last: &Last, pin: Option<Pin>) -> Vec<String> {
+        order(load(c).unwrap(), strategy, last, pin).iter().map(|x| x.key.api_key[5..].to_string()).collect()
+    }
+    const BOTH: [&str; 2] = ["rotate", "drain"];
+
     #[test]
     fn rotate_interleaves_and_continues_after_last() {
         let (_d, pool) = test_pool();
         let mut c = pool.get().unwrap();
-        for (name, ks) in [("甲", "aaaaaa1\naaaaaa2\naaaaaa3"), ("乙", "bbbbbb1"), ("丙", "cccccc1\ncccccc2")] {
-            let id = platforms::create(&c, &NewPlatform { name: name.into(), api_url: "https://a.com".into(), ..Default::default() }).unwrap();
-            keys::add_many(&mut c, id, ks, "zh").unwrap();
-        }
-        let list = load(&c).unwrap();
-        let names = |s: &str, last| -> Vec<String> {
-            order(load(&c).unwrap(), s, Last { other: last, soon: None }).iter().map(|x| x.key.api_key[5..].to_string()).collect()
-        };
-        assert_eq!(names("drain", Some(2)), ["a1", "a2", "a3", "b1", "c1", "c2"]);
-        assert_eq!(names("rotate", None), ["a1", "b1", "c1", "a2", "c2", "a3"]);
-        let b1 = list.iter().find(|x| x.key.api_key == "bbbbbb1").unwrap().key.id;
-        assert_eq!(names("rotate", Some(b1)), ["c1", "a2", "c2", "a3", "a1", "b1"]);
-        assert_eq!(names("rotate", Some(999))[0], "a1", "上次那把已删除就从头来");
-        assert!(order(vec![], "rotate", Last { other: Some(1), soon: None }).is_empty());
+        setup(&mut c, &[("甲", "aaaaaa1\naaaaaa2\naaaaaa3"), ("乙", "bbbbbb1"), ("丙", "cccccc1\ncccccc2")]);
+        let mut last = Last::default();
+        assert_eq!(names(&c, "rotate", &last, None), ["a1", "b1", "c1", "a2", "c2", "a3"]);
+        last.set(find(&c, "a2").id);
+        assert_eq!(names(&c, "drain", &last, None), ["a1", "a2", "a3", "b1", "c1", "c2"], "用完再换不看上次用到哪");
+        last.set(find(&c, "b1").id);
+        assert_eq!(names(&c, "rotate", &last, None), ["c1", "a2", "c2", "a3", "a1", "b1"]);
+        let mut gone = Last::default();
+        gone.set(999);
+        assert_eq!(names(&c, "rotate", &gone, None)[0], "a1", "上次那把已删除就从头来");
+        assert!(order(vec![], "rotate", &last, None).is_empty());
     }
 
     #[test]
-    fn expiring_soon_goes_first_in_both_ways() {
+    fn earliest_expiry_goes_first_in_both_ways() {
         let (_d, pool) = test_pool();
         let mut c = pool.get().unwrap();
-        let day = |n: u64| (expiry::wall(now_ms()).date() + chrono::Days::new(n)).to_string();
-        for (name, ks) in [("甲", "aaaaaa1\naaaaaa2"), ("乙", "bbbbbb1\nbbbbbb2")] {
-            let id = platforms::create(&c, &NewPlatform { name: name.into(), api_url: "https://a.com".into(), ..Default::default() }).unwrap();
-            keys::add_many(&mut c, id, ks, "zh").unwrap();
+        setup(&mut c, &[("甲", "aaaaaa1\naaaaaa2"), ("乙", "bbbbbb1\nbbbbbb2")]);
+        for (k, e) in [("a1", expiry::NEVER), ("a2", &day(5)), ("b1", &day(2)), ("b2", &day(8))] {
+            keys::set_expiry(&c, find(&c, k).id, e).unwrap();
         }
-        let id = |k: &str| keys::list_all(&c).unwrap().into_iter().find(|x| x.api_key.ends_with(k)).unwrap().id;
-        keys::set_expiry(&c, id("a2"), &day(5)).unwrap();
-        keys::set_expiry(&c, id("b1"), &day(2)).unwrap();
-        keys::set_expiry(&c, id("b2"), &day(8)).unwrap();
-        keys::set_expiry(&c, id("a1"), expiry::NEVER).unwrap();
-        let names = |s: &str, last: Last| -> Vec<String> {
-            order(load(&c).unwrap(), s, last).iter().map(|x| x.key.api_key[5..].to_string()).collect()
-        };
-        assert_eq!(names("drain", Last::default()), ["b1", "a2", "a1", "b2"], "最早到期的先用");
-        assert_eq!(names("rotate", Last::default()), ["a2", "b1", "a1", "b2"]);
-        let list = load(&c).unwrap();
+        for s in BOTH {
+            let mut last = Last::default();
+            for used in ["", "b1", "a2", "b1"] {
+                if !used.is_empty() {
+                    last.set(find(&c, used).id);
+                }
+                assert_eq!(names(&c, s, &last, None)[..2], ["b1", "a2"], "{s}：谁先到期谁先用，用过也不换");
+            }
+            assert_eq!(names(&c, s, &last, None)[2..], ["a1", "b2"], "{s}：剩 8 天和长期有效的都算其他");
+        }
+    }
+
+    #[test]
+    fn same_day_takes_turns_in_both_ways() {
+        let (_d, pool) = test_pool();
+        let mut c = pool.get().unwrap();
+        setup(&mut c, &[("甲", "aaaaaa1\naaaaaa2"), ("乙", "bbbbbb1\nbbbbbb2")]);
+        for (k, e) in [("a1", day(4)), ("a2", day(3)), ("b1", format!("{} 23:59", day(3))), ("b2", day(0))] {
+            keys::set_expiry(&c, find(&c, k).id, &e).unwrap();
+        }
+        for s in BOTH {
+            let mut last = Last::default();
+            assert_eq!(names(&c, s, &last, None), ["b2", "a2", "b1", "a1"], "{s}");
+            last.set(find(&c, "a2").id);
+            assert_eq!(names(&c, s, &last, None), ["b2", "b1", "a2", "a1"], "{s}：同一天的换下一把");
+            // 中间用过别的日期的，也接着轮
+            last.set(find(&c, "b2").id);
+            last.set(find(&c, "a1").id);
+            assert_eq!(names(&c, s, &last, None), ["b2", "b1", "a2", "a1"], "{s}");
+            last.set(find(&c, "b1").id);
+            assert_eq!(names(&c, s, &last, None), ["b2", "a2", "b1", "a1"], "{s}：轮回来");
+        }
+    }
+
+    #[test]
+    fn pinned_goes_before_everything() {
+        let (_d, pool) = test_pool();
+        let mut c = pool.get().unwrap();
+        setup(&mut c, &[("甲", "aaaaaa1"), ("乙", "bbbbbb1\nbbbbbb2\nbbbbbb3"), ("丙", "cccccc1")]);
+        keys::set_expiry(&c, find(&c, "c1").id, &day(1)).unwrap();
+        for s in BOTH {
+            let mut last = Last::default();
+            let pin = Some(Pin::Key(find(&c, "b2").id));
+            assert_eq!(names(&c, s, &last, pin)[..2], ["b2", "c1"], "{s}：指定的比快到期的还靠前");
+            last.set(find(&c, "b2").id);
+            assert_eq!(names(&c, s, &last, pin)[0], "b2", "{s}：一直先用它");
+        }
+        // 指定平台：先是它的几把，里面按设置排
+        let pin = Some(Pin::Platform(find(&c, "b1").platform_id));
         let mut last = Last::default();
-        last.set(list.iter().find(|x| x.key.api_key.ends_with("a2")).unwrap());
-        assert_eq!(names("rotate", last), ["b1", "a2", "a1", "b2"], "快到期的几把之间轮流");
-        last.set(list.iter().find(|x| x.key.api_key.ends_with("a1")).unwrap());
-        assert_eq!(names("rotate", last), ["b1", "a2", "b2", "a1"], "两组各自接着轮");
+        last.set(find(&c, "b1").id);
+        assert_eq!(names(&c, "rotate", &last, pin), ["b2", "b3", "b1", "c1", "a1"]);
+        assert_eq!(names(&c, "drain", &last, pin), ["b1", "b2", "b3", "c1", "a1"]);
+        // 里面也是快到期的先用
+        keys::set_expiry(&c, find(&c, "b3").id, &day(6)).unwrap();
+        for s in BOTH {
+            assert_eq!(names(&c, s, &Last::default(), pin), ["b3", "b1", "b2", "c1", "a1"], "{s}");
+        }
     }
 
     #[test]

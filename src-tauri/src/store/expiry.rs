@@ -44,10 +44,9 @@ pub fn days_left(e: &str, now: NaiveDateTime) -> Option<i64> {
     Some((date_of(e)? - now.date()).num_days())
 }
 
-/// 快到期的先用：给出停用时刻方便比先后；不快到期或已经过期返回 None。
-pub fn soon(e: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
-    let t = stop_at(e)?;
-    (now < t && days_left(e, now)? <= SOON_DAYS).then_some(t)
+/// 快到期的先用：给出到期那天，方便比先后；不快到期或已经过期返回 None。
+pub fn soon(e: &str, now: NaiveDateTime) -> Option<NaiveDate> {
+    (!expired(e, now) && days_left(e, now)? <= SOON_DAYS).then(|| date_of(e))?
 }
 
 #[cfg(test)]
@@ -77,7 +76,8 @@ mod tests {
         for (e, want) in [("2026-12-29", true), ("2027-01-05", true), ("2027-01-06", false), ("2026-12-28", false), ("2026-12-29 09:00", false), ("", false), (NEVER, false)] {
             assert_eq!(soon(e, now).is_some(), want, "{e}");
         }
-        assert!(soon("2026-12-30 08:00", now) < soon("2026-12-30", now));
+        assert!(soon("2026-12-30", now) < soon("2026-12-31", now));
+        assert_eq!(soon("2026-12-30 08:00", now), soon("2026-12-30", now), "同一天到期的不分先后");
     }
 
     #[test]

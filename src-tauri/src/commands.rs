@@ -12,6 +12,7 @@ use crate::store::config::{self, SettingsPatch};
 use crate::store::platforms::{self, NewPlatform, PlatformPatch};
 use crate::store::records::{self, RequestRecord};
 use crate::store::keys::NewKey;
+use crate::store::pin::{self, Pin};
 use crate::store::{self, keys, DbPool};
 
 type Conn = r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>;
@@ -119,6 +120,18 @@ pub fn delete_platform(app: State<App>, id: i64) -> AppResult<()> {
 #[tauri::command]
 pub fn reorder_platforms(app: State<App>, ids: Vec<i64>) -> AppResult<()> {
     edit(&app, |c| platforms::reorder(c, &ids))
+}
+
+/// “先用这个”。同一时间只有一个，指定新的会取消旧的；传空就是取消。
+#[tauri::command]
+pub fn pin_first(app: State<App>, target: Option<Pin>) -> AppResult<()> {
+    app.st.pin(target)
+}
+
+/// 用户看过“已自动取消”的提示了。
+#[tauri::command]
+pub fn dismiss_pin_lost(app: State<App>) -> AppResult<()> {
+    edit(&app, |c| pin::seen(c))
 }
 
 /// 用平台自己的 Key 拉取模型列表，并存下来。

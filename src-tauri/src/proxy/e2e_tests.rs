@@ -22,6 +22,8 @@ use crate::store::{self, config, keys, platforms, records, DbPool};
 
 /// 有效期、Token 统计、自动测试。
 mod more;
+/// 选 Key 的顺序：先用这个 → 快到期的 → 按设置来。
+mod pick;
 
 // ---------- 假平台 ----------
 

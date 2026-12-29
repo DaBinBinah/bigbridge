@@ -281,8 +281,17 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     let total = list.len();
     let fits: Vec<Candidate> = list.into_iter().filter(|x| api.fits(x.platform.is_claude())).collect();
     let fit_count = fits.len();
+    // 先挑出有这个模型的，再在它们里面排先后
+    let able = fits.into_iter().filter(|x| select::model_for(&x.platform, &asked).is_some()).collect();
+    let sorted = match st.pool.get().map_err(Into::into).and_then(|c| st.order(&c, able)) {
+        Ok(v) => v,
+        Err(e) => {
+            rec.r.result = "unavailable".into();
+            return error_reply(500, &e.to_string());
+        }
+    };
     let plan: Vec<(Candidate, String)> =
-        fits.into_iter().filter_map(|x| select::model_for(&x.platform, &asked).map(|m| (x, m))).collect();
+        sorted.into_iter().filter_map(|x| select::model_for(&x.platform, &asked).map(|m| (x, m))).collect();
     if plan.is_empty() {
         let (status, text) = if total == 0 {
             (503, "还没有可用的 Key，请先在大桥里放一把 Key，并确认开关是打开的".to_string())
@@ -307,7 +316,7 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
             continue;
         }
         let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
-        st.last_tried.lock().unwrap().set(x);
+        st.last_tried.lock().unwrap().set(x.key.id);
         rec.r.platform = x.platform.name.clone();
         rec.r.key_label = x.key.label.clone();
         rec.r.actual_model = model.clone();
@@ -355,9 +364,7 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
 
 fn prepare(st: &ProxyState) -> AppResult<(Vec<Candidate>, String)> {
     let c = st.pool.get()?;
-    let strategy = config::settings(&c)?.strategy;
-    let list = select::order(select::load(&c)?, &strategy, *st.last_tried.lock().unwrap());
-    Ok((list, config::local_key(&c)?))
+    Ok((select::load(&c)?, config::local_key(&c)?))
 }
 
 fn note_expired(st: &ProxyState, plan: &[(Candidate, String)]) -> Vec<SwitchStep> {

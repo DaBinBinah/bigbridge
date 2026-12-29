@@ -42,6 +42,8 @@ pub fn run() {
             commands::update_platform,
             commands::delete_platform,
             commands::reorder_platforms,
+            commands::pin_first,
+            commands::dismiss_pin_lost,
             commands::fetch_models,
             commands::add_keys,
             commands::update_key,

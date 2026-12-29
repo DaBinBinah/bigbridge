@@ -3,6 +3,7 @@
 pub mod config;
 pub mod expiry;
 pub mod keys;
+pub mod pin;
 pub mod platforms;
 pub mod records;
 pub mod tokens;

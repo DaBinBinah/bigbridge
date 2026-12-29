@@ -16,7 +16,7 @@ use super::breaker::InboundKind;
 use super::failure::{self, Kind};
 use super::select::{self, Candidate};
 use super::state::Rec;
-pub use super::state::ProxyState;
+pub use super::state::{build_client, ProxyState};
 use super::stream::{self, Broken, Ending, Mode, Opened};
 use super::upstream_url::join_upstream_url;
 use crate::error::{msg, AppResult};

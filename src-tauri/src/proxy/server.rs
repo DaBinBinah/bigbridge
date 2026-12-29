@@ -25,6 +25,8 @@ struct Ctx {
 }
 
 pub struct ProxyHandle {
+    /// 实际监听的端口，只有测试要看
+    #[cfg_attr(not(test), allow(dead_code))]
     pub port: u16,
     /// 不再接新请求
     close: CancellationToken,

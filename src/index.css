@@ -1,1 +1,99 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f3f4f6;
+  --card: #ffffff;
+  --line: #ecedf0;
+  --text: #1c1c1e;
+  --sub: #6b6b70;
+  --main: #1557e0;
+  --main-soft: #e8effd;
+  --on-main: #ffffff;
+  --track: #e6e7ea;
+  --knob-on: #1c1c1e;
+  --knob: #ffffff;
+  --knob-off: #d4d5d9;
+  --seg: #ffffff;
+  --hover: #f7f8f9;
+}
+.dark {
+  --bg: #1b1c1f;
+  --card: #26272b;
+  --line: #36373c;
+  --text: #f2f2f4;
+  --sub: #a0a0a6;
+  --main: #5b8cff;
+  --main-soft: #2c3a5c;
+  --on-main: #10131a;
+  --track: #303136;
+  --knob-on: #f2f2f4;
+  --knob: #26272b;
+  --knob-off: #4a4b51;
+  --seg: #484950;
+  --hover: #2c2d32;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-card: var(--card);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-sub: var(--sub);
+  --color-main: var(--main);
+  --color-main-soft: var(--main-soft);
+  --color-on-main: var(--on-main);
+  --color-track: var(--track);
+  --color-seg: var(--seg);
+  --color-hover: var(--hover);
+  --color-ok: #16a34a;
+  --color-rest: #f59e0b;
+  --color-bad: #dc2626;
+  --color-deck: #ffb020;
+  --radius-card: 14px;
+  --radius-btn: 8px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    cursor: default;
+    overflow: hidden;
+  }
+  input,
+  textarea {
+    user-select: text;
+    cursor: text;
+  }
+  button:not(:disabled) {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--main);
+    outline-offset: 1px;
+  }
+  ::placeholder {
+    color: var(--sub);
+    opacity: 0.75;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--sub) 35%, transparent);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 8px;
+  }
+}

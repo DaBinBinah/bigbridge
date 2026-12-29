@@ -89,6 +89,16 @@ fn clean_key(line: &str) -> AppResult<Option<String>> {
     Ok(Some(k.to_string()))
 }
 
+/// 粘贴内容里的第一把 Key。
+pub fn first_key(text: &str) -> AppResult<Option<String>> {
+    for line in text.lines() {
+        if let Some(k) = clean_key(line)? {
+            return Ok(Some(k));
+        }
+    }
+    Ok(None)
+}
+
 /// 默认备注：主号、小号、小号 2……
 fn next_label(used: &[String], lang: &str) -> String {
     let (main, spare) = if lang == "en" { ("Main", "Spare") } else { ("主号", "小号") };

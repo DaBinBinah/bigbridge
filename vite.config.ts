@@ -7,6 +7,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   clearScreen: false,
+  // 界面从本机读取，不用为了下载快而拆小
+  build: { chunkSizeWarningLimit: 800 },
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
   test: {
     environment: "jsdom",

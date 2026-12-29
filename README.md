@@ -38,6 +38,7 @@
 
 - **Mac**：打开 `.dmg`，把 BigBridge 拖进“应用程序”。苹果芯片和 Intel 芯片用同一个包，需要 macOS 13 或更新。没有苹果签名，第一次打开会被拦住，要到“系统设置 → 隐私与安全性”里点“仍要打开”。
 - **Windows**：双击 `BigBridge_…_x64-setup.exe`。没有微软签名，出现蓝色提示时点“更多信息 → 仍要运行”。
+- **会用命令的话**：装了 Node.js 18 以上，在终端运行 `npx bigbridge`，它会从官网下载安装包，核对校验码后打开。
 - **Linux**：代码按能用来写，还没有在真机上试过。
 
 ## 放 Key
@@ -146,6 +147,7 @@ pnpm check && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 2. 安装包放在 Cloudflare R2，下载网址写在 `release.config.json`。
 3. 改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处一样），在 `docs/更新说明.md` 写上这次更新了什么。
 4. 运行 `npm run release`，文件都在 `release/`。要带上 Windows 安装包就用 `npm run release -- --win 安装包的位置`。脚本不会上传，照它最后列出的顺序传。
+5. 官网更新好以后，把 `npm/files.json` 改成新安装包的文件名、大小和校验码，`npm/package.json` 的版本号也改掉，再到 `npm` 文件夹运行 `npm publish`。
 
 ## Author
 

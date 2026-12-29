@@ -11,7 +11,15 @@
 
 以下文件取自 ccMesh，并由大桥修改（每个文件开头也有说明）：
 
-（第 2 步填写）
+  src-tauri/src/transform/claude_openai.rs        ← modules/transform/claude_openai.rs
+  src-tauri/src/transform/gpt_reasoning_effort.rs ← modules/transform/gpt_reasoning_effort.rs
+  src-tauri/src/transform/json_canonical.rs       ← modules/transform/json_canonical.rs
+  src-tauri/src/transform/responses_chat.rs       ← modules/transform/responses_chat.rs
+  src-tauri/src/transform/streaming.rs            ← modules/transform/streaming.rs
+  src-tauri/src/transform/types.rs                ← modules/transform/types.rs
+  src-tauri/src/transform/usage.rs                ← modules/usage.rs（只取其中几个函数）
+  src-tauri/src/proxy/breaker.rs                  ← modules/proxy/circuit_breaker.rs
+  src-tauri/src/proxy/upstream_url.rs             ← utils/upstream_url.rs
 
 二、Apache License 2.0 全文
 ---------------------------

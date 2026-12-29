@@ -22,9 +22,28 @@ pub struct Platform {
     pub models: Vec<String>,
     /// 平台级提示，目前只有 model_missing（默认模型可能不对）
     pub last_error: String,
+    /// 这个平台不认“顺便告诉我用量”的参数，以后不带
+    #[serde(skip)]
+    pub no_usage: bool,
 }
 
 impl Platform {
+    /// 还没保存、只用来测试的平台。
+    pub fn draft(url: &str, claude: bool) -> Self {
+        Self {
+            id: 0,
+            preset: String::new(),
+            name: String::new(),
+            api_url: url.into(),
+            format: if claude { "claude" } else { "openai" }.into(),
+            enabled: true,
+            model: String::new(),
+            models: vec![],
+            last_error: String::new(),
+            no_usage: false,
+        }
+    }
+
     pub fn is_claude(&self) -> bool {
         self.format == "claude"
     }
@@ -74,6 +93,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Platform> {
         model: r.get("model")?,
         models: serde_json::from_str(&r.get::<_, String>("models")?).unwrap_or_default(),
         last_error: r.get("last_error")?,
+        no_usage: r.get("no_usage")?,
     })
 }
 
@@ -170,6 +190,24 @@ pub fn update(c: &Connection, id: i64, p: &PlatformPatch) -> AppResult<()> {
 
 pub fn set_last_error(c: &Connection, id: i64, code: &str) -> AppResult<bool> {
     Ok(c.execute("UPDATE platforms SET last_error=?2 WHERE id=?1 AND last_error<>?2", params![id, code])? > 0)
+}
+
+pub fn set_no_usage(c: &Connection, id: i64) -> AppResult<()> {
+    c.execute("UPDATE platforms SET no_usage=1 WHERE id=?1", [id])?;
+    Ok(())
+}
+
+/// 比较两个网址是不是同一个平台：不管大小写、末尾的斜杠和 /v1。
+fn same_place(url: &str) -> String {
+    let u = url.trim().to_lowercase();
+    let u = u.trim_end_matches(['#', '/']);
+    u.strip_suffix("/v1").unwrap_or(u).trim_end_matches('/').to_string()
+}
+
+/// 已经加过的同一个平台。
+pub fn find_same(c: &Connection, url: &str, format: &str) -> AppResult<Option<Platform>> {
+    let want = same_place(url);
+    Ok(list(c)?.into_iter().find(|p| p.format == format && same_place(&p.api_url) == want))
 }
 
 pub fn delete(c: &Connection, id: i64) -> AppResult<()> {

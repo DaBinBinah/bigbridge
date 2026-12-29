@@ -20,6 +20,9 @@ use crate::proxy::forward::ProxyState;
 use crate::proxy::server::{start_proxy, ProxyHandle};
 use crate::store::{self, config, keys, platforms, records, DbPool};
 
+/// 有效期、Token 统计、自动测试。
+mod more;
+
 // ---------- 假平台 ----------
 
 #[derive(Clone)]
@@ -72,7 +75,9 @@ async fn fake_handler(
     });
     let reply = {
         let mut scripts = inner.scripts.lock().unwrap();
-        let q = scripts.entry(key).or_default();
+        // 也可以按路径写脚本，例如“/v1/models”
+        let by_path = scripts.contains_key(uri.path());
+        let q = scripts.entry(if by_path { uri.path().to_string() } else { key }).or_default();
         if q.len() > 1 {
             q.pop_front()
         } else {

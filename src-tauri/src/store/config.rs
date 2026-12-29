@@ -7,6 +7,8 @@ use crate::error::{msg, AppResult};
 
 pub const DEFAULT_PORT: u16 = 8866;
 const LOCAL_KEY: &str = "localKey";
+/// 有没有别的软件用大桥成功过
+pub const CONNECTED: &str = "connected";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +16,8 @@ pub struct Settings {
     pub port: u16,
     /// 关闭窗口时留在托盘
     pub close_to_tray: bool,
+    /// Key 快到期时发系统通知
+    pub remind_expiry: bool,
     pub proxy_enabled: bool,
     pub proxy_url: String,
     /// zh | en
@@ -29,6 +33,7 @@ pub struct Settings {
 pub struct SettingsPatch {
     pub port: Option<u16>,
     pub close_to_tray: Option<bool>,
+    pub remind_expiry: Option<bool>,
     pub proxy_enabled: Option<bool>,
     pub proxy_url: Option<String>,
     pub language: Option<String>,
@@ -58,6 +63,7 @@ pub fn settings(c: &Connection) -> AppResult<Settings> {
     Ok(Settings {
         port: get("port")?.and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_PORT),
         close_to_tray: get("closeToTray")?.as_deref() != Some("0"),
+        remind_expiry: get("remindExpiry")?.as_deref() != Some("0"),
         proxy_enabled: get("proxyEnabled")?.as_deref() == Some("1"),
         proxy_url: get("proxyUrl")?.unwrap_or_default(),
         language: one_of(get("language")?, &["zh", "en"]),
@@ -87,6 +93,7 @@ pub fn save_settings(c: &Connection, p: &SettingsPatch) -> AppResult<Settings> {
     let pairs = [
         ("port", p.port.map(|v| v.to_string())),
         ("closeToTray", p.close_to_tray.map(bit)),
+        ("remindExpiry", p.remind_expiry.map(bit)),
         ("proxyUrl", url.map(str::to_string)),
         // 地址清空时顺手关掉代理
         ("proxyEnabled", if url == Some("") { Some(bit(false)) } else { p.proxy_enabled.map(bit) }),

@@ -1,16 +1,18 @@
 //! 界面能调用的全部入口。返回给界面的 Key 都是遮过的。
 
-use serde::Deserialize;
-use tauri::{AppHandle, State};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 
 use crate::app::{App, Snapshot};
 use crate::error::{msg, AppError, AppResult};
-use crate::proxy::{forward, models};
+use crate::proxy::{forward, models, probe};
 use crate::store::config::{self, SettingsPatch};
 use crate::store::platforms::{self, NewPlatform, PlatformPatch};
 use crate::store::records::{self, RequestRecord};
-use crate::store::{keys, DbPool};
+use crate::store::keys::NewKey;
+use crate::store::{self, keys, DbPool};
 
 type Conn = r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>;
 
@@ -29,29 +31,72 @@ pub fn get_snapshot(app: State<App>) -> AppResult<Snapshot> {
 
 // ---------- 平台 ----------
 
+/// 界面确认过、要保存的一个平台和它的 Key。
 #[derive(Deserialize)]
-pub struct AddPlatform {
+pub struct SaveItem {
     #[serde(flatten)]
     platform: NewPlatform,
-    /// 一行一把
-    keys: String,
+    keys: Vec<NewKey>,
 }
 
+#[derive(Default, Serialize)]
+pub struct Saved {
+    added: usize,
+    duplicate: usize,
+}
+
+/// 一次粘贴的全部平台一起保存；有一个出错就一个都不加。已经有这个平台就把 Key 加进去。
 #[tauri::command]
-pub fn add_platform(app: State<App>, input: AddPlatform) -> AppResult<i64> {
-    if input.platform.model.trim().is_empty() {
-        return msg("请选一个默认模型，或直接手填模型名");
-    }
+pub fn save_platforms(app: State<App>, items: Vec<SaveItem>) -> AppResult<Saved> {
     let lang = app.settings()?.language;
-    edit(&app, |c| {
-        let id = platforms::create(c, &input.platform)?;
-        // Key 有问题就整个不加，免得留下一个空平台
-        if let Err(e) = keys::add_many(c, id, &input.keys, &lang) {
-            platforms::delete(c, id)?;
-            return Err(e);
+    let mut touched = vec![];
+    let r = edit(&app, |c| {
+        let tx = c.transaction()?;
+        let mut out = Saved::default();
+        for i in &items {
+            let id = match platforms::find_same(&tx, &i.platform.api_url, &i.platform.format)? {
+                Some(p) => {
+                    let model = Some(i.platform.model.clone()).filter(|m| p.model.is_empty() && !m.is_empty());
+                    let models = Some(i.platform.models.clone()).filter(|m| !m.is_empty());
+                    platforms::update(&tx, p.id, &PlatformPatch { enabled: Some(true), model, models, ..Default::default() })?;
+                    p.id
+                }
+                None => platforms::create(&tx, &i.platform)?,
+            };
+            let (a, d) = keys::add_list(&tx, id, &i.keys, &lang)?;
+            out.added += a;
+            out.duplicate += d;
+            if i.keys.iter().any(|k| k.ok) {
+                touched.push(id);
+            }
         }
-        Ok(id)
-    })
+        tx.commit()?;
+        Ok(out)
+    })?;
+    // 刚测通过，之前的“平台出错”不算数了
+    touched.into_iter().for_each(|id| app.st.breakers.force_close(id));
+    Ok(r)
+}
+
+/// 自动测试：试出网址、格式和模型。Key 只发给这一个网址。
+#[tauri::command]
+pub async fn probe_platform(app: State<'_, App>, input: probe::Input) -> AppResult<probe::Outcome> {
+    let r = probe::probe(&app.st, input).await;
+    app.st.changed();
+    r
+}
+
+/// 这些 Key 是不是已经有了：有就返回“平台 备注”。
+#[tauri::command]
+pub fn find_known(app: State<App>, keys: Vec<String>) -> AppResult<Vec<Option<String>>> {
+    let c = app.st.pool.get()?;
+    keys.iter().map(|k| Ok(keys::find(&c, k)?.map(|(p, l)| format!("{p} {l}")))).collect()
+}
+
+/// 只在用户点“粘贴”时读一次剪贴板。
+#[tauri::command]
+pub fn read_clipboard() -> String {
+    arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -76,32 +121,20 @@ pub fn reorder_platforms(app: State<App>, ids: Vec<i64>) -> AppResult<()> {
     edit(&app, |c| platforms::reorder(c, &ids))
 }
 
-/// 拉取模型列表。添加平台时用刚粘贴的 Key；已有平台用它自己的 Key，并把列表存下来。
+/// 用平台自己的 Key 拉取模型列表，并存下来。
 #[tauri::command]
-pub async fn fetch_models(
-    app: State<'_, App>,
-    platform_id: Option<i64>,
-    api_url: Option<String>,
-    format: Option<String>,
-    key: Option<String>,
-) -> AppResult<Vec<String>> {
-    let client = app.st.client();
-    let Some(id) = platform_id else {
-        let url = platforms::clean_url(&api_url.unwrap_or_default())?;
-        let Some(key) = keys::first_key(&key.unwrap_or_default())? else { return msg("先粘贴一把 Key") };
-        return models::fetch(&client, &url, format.as_deref() == Some("claude"), &key).await;
-    };
+pub async fn fetch_models(app: State<'_, App>, platform_id: i64) -> AppResult<Vec<String>> {
     let (p, key) = {
         let c = app.st.pool.get()?;
-        let p = platforms::get(&c, id)?;
-        let mut mine: Vec<_> = keys::list_all(&c)?.into_iter().filter(|k| k.platform_id == id).collect();
-        // 失效的排到最后
-        mine.sort_by_key(|k| (k.status == "invalid", !k.enabled));
+        let p = platforms::get(&c, platform_id)?;
+        let mut mine: Vec<_> = keys::list_all(&c)?.into_iter().filter(|k| k.platform_id == platform_id).collect();
+        // 能用的排前面
+        mine.sort_by_key(|k| !k.usable(crate::store::now_ms()));
         (p, mine.into_iter().next().map(|k| k.api_key))
     };
     let Some(key) = key else { return msg("先添加一把 Key") };
-    let list = models::fetch(&client, &p.api_url, p.is_claude(), &key).await?;
-    edit(&app, |c| platforms::update(c, id, &PlatformPatch { models: Some(list.clone()), ..Default::default() }))?;
+    let list = models::fetch(&app.st.client(), &p.api_url, p.is_claude(), &key).await?;
+    edit(&app, |c| platforms::update(c, platform_id, &PlatformPatch { models: Some(list.clone()), ..Default::default() }))?;
     Ok(list)
 }
 
@@ -109,9 +142,14 @@ pub async fn fetch_models(
 
 /// 返回（新加几把，重复几把）。
 #[tauri::command]
-pub fn add_keys(app: State<App>, platform_id: i64, text: String) -> AppResult<(usize, usize)> {
+pub fn add_keys(app: State<App>, platform_id: i64, keys: Vec<NewKey>) -> AppResult<(usize, usize)> {
     let lang = app.settings()?.language;
-    edit(&app, |c| keys::add_many(c, platform_id, &text, &lang))
+    edit(&app, |c| {
+        let tx = c.transaction()?;
+        let r = keys::add_list(&tx, platform_id, &keys, &lang)?;
+        tx.commit()?;
+        Ok(r)
+    })
 }
 
 #[tauri::command]
@@ -120,8 +158,24 @@ pub fn update_key(app: State<App>, id: i64, label: Option<String>, enabled: Opti
 }
 
 #[tauri::command]
-pub fn replace_key(app: State<App>, id: i64, key: String) -> AppResult<()> {
-    edit(&app, |c| keys::replace(c, id, &key))
+pub fn replace_key(app: State<App>, id: i64, key: NewKey) -> AppResult<()> {
+    edit(&app, |c| keys::replace(c, id, &key.key, &key.expiry))
+}
+
+/// 改有效期。原来已经过期的，重新测试一次；返回测试结果代号，没测就是 None。
+#[tauri::command]
+pub async fn set_key_expiry(app: State<'_, App>, id: i64, expiry: String) -> AppResult<Option<&'static str>> {
+    change_expiry(&app, id, &expiry).await
+}
+
+async fn change_expiry(app: &App, id: i64, expiry: &str) -> AppResult<Option<&'static str>> {
+    let was = keys::get(&*app.st.pool.get()?, id)?;
+    let late = was.expired(crate::store::now_ms());
+    let wanted = keys::PlatformKey { expiry: store::expiry::clean(expiry)?, ..was };
+    // 先测再改日期：测试没完成之前，别的软件用不到这把 Key
+    let code = if late && !wanted.expired(crate::store::now_ms()) { Some(forward::test_key(&app.st, id).await?) } else { None };
+    edit(app, |c| keys::set_expiry(c, id, expiry))?;
+    Ok(code)
 }
 
 #[tauri::command]
@@ -176,15 +230,17 @@ pub fn copy_text(text: String) -> AppResult<()> {
         .map_err(|e| AppError::Msg(format!("复制失败：{e}")))
 }
 
+/// 复制给别的软件用的网址、Key、模型。完整 Key 只进剪贴板，不进界面。
 #[tauri::command]
-pub fn copy_address(app: State<App>) -> AppResult<()> {
-    copy_text(app.address()?)
-}
-
-#[tauri::command]
-pub fn copy_local_key(app: State<App>) -> AppResult<()> {
-    let key = config::local_key(&*app.st.pool.get()?)?;
-    copy_text(key)
+pub fn copy_connection(app: State<App>, what: String) -> AppResult<()> {
+    let (url, key) = (app.address()?, config::local_key(&*app.st.pool.get()?)?);
+    copy_text(match what.as_str() {
+        "url" => url,
+        "key" => key,
+        "model" => "auto".into(),
+        _ if app.settings()?.language == "en" => format!("URL: {url}\nKey: {key}\nModel: auto"),
+        _ => format!("网址：{url}\nKey：{key}\n模型：auto"),
+    })
 }
 
 #[tauri::command]
@@ -204,10 +260,78 @@ pub fn clear_records(app: State<App>) -> AppResult<()> {
     edit(&app, |c| records::clear(c))
 }
 
+// ---------- 分享图片 ----------
+
+const SHARE_W: usize = 1200;
+const SHARE_H: usize = 900;
+
+fn raw<'a>(req: &'a tauri::ipc::Request) -> AppResult<&'a [u8]> {
+    match req.body() {
+        tauri::ipc::InvokeBody::Raw(b) => Ok(b),
+        _ => msg("图片没有生成好，请再试一次"),
+    }
+}
+
+/// 复制图片：界面传来的是画好的像素。
+#[tauri::command]
+pub fn copy_image(request: tauri::ipc::Request) -> AppResult<()> {
+    let px = raw(&request)?;
+    if px.len() != SHARE_W * SHARE_H * 4 {
+        return msg("图片没有生成好，请再试一次");
+    }
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_image(arboard::ImageData { width: SHARE_W, height: SHARE_H, bytes: px.into() }))
+        .map_err(|e| AppError::Msg(format!("复制失败：{e}")))
+}
+
+/// 保存图片：打开系统的保存窗口。用户取消时返回 false。
+#[tauri::command]
+pub async fn save_image(handle: AppHandle, request: tauri::ipc::Request<'_>) -> AppResult<bool> {
+    let png = raw(&request)?.to_vec();
+    let name = format!("BigBridge-{}.png", store::tokens::today());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = handle.dialog().file().set_file_name(name).add_filter("PNG", &["png"]);
+    if let Some(w) = handle.get_webview_window("main") {
+        d = d.set_parent(&w);
+    }
+    d.save_file(move |p| {
+        let _ = tx.send(p);
+    });
+    let Some(path) = rx.await.ok().flatten() else { return Ok(false) };
+    let path = path.into_path().map_err(|e| AppError::Msg(format!("保存失败：{e}")))?;
+    std::fs::write(path, png)?;
+    Ok(true)
+}
+
+// ---------- 窗口 ----------
+
+/// 关于页的链接，用系统默认浏览器打开。只认配置文件里的这几个。
+#[tauri::command]
+pub fn open_link(id: String) -> AppResult<()> {
+    let about: serde_json::Value = serde_json::from_str(include_str!("../../src/config/about.json")).unwrap_or_default();
+    let url = about["links"].as_array().into_iter().flatten().find(|l| l["id"] == id.as_str()).and_then(|l| l["url"].as_str());
+    let Some(url) = url else { return msg("没有这个链接") };
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| AppError::Msg(format!("浏览器没有打开：{e}")))
+}
+
+/// 托盘小窗里点了按钮：打开主窗口并翻到那一页。
+#[tauri::command]
+pub fn go(handle: AppHandle, page: String) {
+    crate::window::hide_popup(&handle);
+    crate::window::go(&handle, &page);
+}
+
+#[tauri::command]
+pub fn quit_app(handle: AppHandle) {
+    handle.exit(0);
+}
+
 /// 界面画好了再显示窗口，避免闪白。开机启动时不弹窗。
 #[tauri::command]
-pub fn window_ready(handle: AppHandle) {
-    if !std::env::args().any(|a| a == crate::window::HIDDEN_ARG) {
+pub fn window_ready(handle: AppHandle, window: tauri::WebviewWindow) {
+    if window.label() == crate::window::POPUP {
+        crate::window::show_popup(&handle);
+    } else if !std::env::args().any(|a| a == crate::window::HIDDEN_ARG) {
         crate::window::show(&handle);
     }
 }

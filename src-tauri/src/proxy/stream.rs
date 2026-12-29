@@ -15,6 +15,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 use super::failure::embedded_error;
+use super::tokens::{only_usage, Meter};
 use crate::transform::responses_chat::ResponsesStreamConverter;
 use crate::transform::streaming::StreamConverter;
 
@@ -252,7 +253,16 @@ pub enum Ending {
 }
 
 /// 把回答发给用户。结束后调用一次 `done`。
-pub fn relay(mut o: Opened, mut mode: Mode, stop: CancellationToken, done: impl FnOnce(Ending) + Send + 'static) -> Body {
+///
+/// `meter` 顺路数 Token。`hide_usage`：软件没要用量，是大桥自己要的，那一段不转给它。
+pub fn relay(
+    mut o: Opened,
+    mut mode: Mode,
+    stop: CancellationToken,
+    mut meter: Meter,
+    hide_usage: bool,
+    done: impl FnOnce(Ending, Meter) + Send + 'static,
+) -> Body {
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     tokio::spawn(async move {
         let (mut finished, mut saw_done) = (false, false);
@@ -263,7 +273,7 @@ pub fn relay(mut o: Opened, mut mode: Mode, stop: CancellationToken, done: impl 
                 None => {
                     let next = tokio::select! {
                         n = o.reader.next() => n,
-                        _ = tx.closed() => break Ending::Cancelled,
+                        _ = tx.closed() => break if finished { Ending::Ok } else { Ending::Cancelled },
                         _ = stop.cancelled() => break Ending::Stopped,
                     };
                     match next {
@@ -279,10 +289,16 @@ pub fn relay(mut o: Opened, mut mode: Mode, stop: CancellationToken, done: impl 
                 break Ending::Broken(Broken::Said(code, body));
             }
             finished |= e.finished();
+            if let Data::Json(v) = &e.data {
+                meter.see(v);
+                if hide_usage && matches!(mode, Mode::Chat) && only_usage(v) {
+                    continue;
+                }
+            }
             saw_done |= matches!(e.data, Data::Done);
             let out = mode.feed(e);
             if !out.is_empty() && tx.send(Ok(out.into())).await.is_err() {
-                break Ending::Cancelled;
+                break if finished { Ending::Ok } else { Ending::Cancelled };
             }
             if saw_done {
                 break Ending::Ok;
@@ -307,7 +323,7 @@ pub fn relay(mut o: Opened, mut mode: Mode, stop: CancellationToken, done: impl 
                 let _ = tx.send(Err(std::io::Error::other("回答中断"))).await;
             }
         }
-        done(ending);
+        done(ending, meter);
     });
     Body::from_stream(ReceiverStream::new(rx))
 }

@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use super::breaker::{BreakerRegistry, InboundKind};
 use super::failure::Kind;
-use super::select::{self, Candidate};
+use super::select::{self, Candidate, Last};
 use crate::error::{AppError, AppResult};
 use crate::store::config::{self, Settings};
 use crate::store::records::{self, RequestRecord};
-use crate::store::{keys, platforms, DbPool};
+use crate::store::{keys, platforms, tokens, DbPool};
 
 pub struct ProxyState {
     pub pool: DbPool,
@@ -18,7 +18,7 @@ pub struct ProxyState {
     notify: Arc<dyn Fn() + Send + Sync>,
     client: RwLock<reqwest::Client>,
     /// 轮着用：上次试的是哪把
-    pub last_tried: Mutex<Option<i64>>,
+    pub last_tried: Mutex<Last>,
     /// 上次成功的是哪把（界面显示“正在用”）
     last_ok: Mutex<Option<i64>>,
     header_timeout: Mutex<Option<Duration>>,
@@ -50,7 +50,7 @@ impl ProxyState {
             pool,
             notify,
             breakers: BreakerRegistry::new(),
-            last_tried: Mutex::new(None),
+            last_tried: Mutex::default(),
             last_ok: Mutex::new(None),
             header_timeout: Mutex::new(None),
         })
@@ -135,6 +135,11 @@ impl ProxyState {
         self.changed();
     }
 
+    /// 测试用掉的 Token 也算进总数，但不写请求记录。
+    pub fn count_tokens(&self, n: i64) {
+        log_err(self.pool.get().map_err(Into::into).and_then(|c| tokens::add(&c, n)));
+    }
+
     /// 去掉文字里的完整 Key（这把 Key、本地 Key、长得像 Key 的）。
     pub fn clean(&self, text: &str, x: &Candidate) -> String {
         let local = self.pool.get().ok().and_then(|c| config::local_key(&c).ok()).unwrap_or_default();
@@ -170,7 +175,16 @@ impl Rec {
 impl Drop for Rec {
     fn drop(&mut self) {
         self.r.duration_ms = self.started.elapsed().as_millis() as i64;
-        log_err(self.st.pool.get().map_err(Into::into).and_then(|mut c| records::insert(&mut c, &self.r)));
+        let save = || -> AppResult<()> {
+            let mut c = self.st.pool.get()?;
+            records::insert(&mut c, &self.r)?;
+            // 别的软件第一次用成功：“连接别的软件”页变绿
+            if self.r.result == "ok" && config::get_value(&c, config::CONNECTED)?.is_none() {
+                config::set_value(&c, config::CONNECTED, "1")?;
+            }
+            Ok(())
+        };
+        log_err(save());
         self.st.changed();
     }
 }

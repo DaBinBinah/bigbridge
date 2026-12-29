@@ -187,6 +187,14 @@ pub fn classify(status: u16, headers: &HeaderMap, body: &[u8]) -> Kind {
     }
 }
 
+/// 拒绝的原因像是“不认识我们加的用量参数”。
+pub fn dislikes_extra_field(body: &[u8]) -> bool {
+    static RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"(?i)stream_options|include_usage|unknown|unrecognized|unexpected|\bextra\b|unsupported|not (?:supported|permitted|allowed)|invalid.{0,12}(?:param|argument|field|request)|参数|字段|不支持").expect("regex")
+    });
+    RE.is_match(&message_of(body))
+}
+
 /// 有的平台状态码写 200，内容却是错误。是错误就返回（应当按哪个状态处理）。
 pub fn embedded_error(v: &Value) -> Option<u16> {
     let err = match v.get("error") {

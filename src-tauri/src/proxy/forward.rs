@@ -18,6 +18,7 @@ use super::select::{self, Candidate};
 use super::state::Rec;
 pub use super::state::{build_client, ProxyState};
 use super::stream::{self, Broken, Ending, Mode, Opened};
+use super::tokens::{self, Meter};
 use super::upstream_url::join_upstream_url;
 use crate::error::{msg, AppResult};
 use crate::store::records::SwitchStep;
@@ -57,21 +58,25 @@ pub fn error_reply(status: u16, text: &str) -> Response {
 }
 
 /// 一次尝试的失败。
-struct Fail {
-    kind: Kind,
-    status: u16,
+pub struct Fail {
+    pub kind: Kind,
+    pub status: u16,
     body: Bytes,
 }
 
 impl Fail {
-    fn new(kind: Kind) -> Self {
+    pub fn new(kind: Kind) -> Self {
         Self { kind, status: 502, body: Bytes::new() }
     }
     fn from_reply(status: u16, headers: &HeaderMap, body: Bytes) -> Self {
         Self { kind: failure::classify(status, headers, &body), status, body }
     }
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         failure::message_of(&self.body)
+    }
+    /// 没成功但平台也报了用量
+    pub fn tokens(&self) -> i64 {
+        serde_json::from_slice(&self.body).map_or(0, |v| tokens::reported(&v))
     }
 }
 
@@ -92,7 +97,7 @@ impl From<Broken> for Fail {
     }
 }
 
-enum Reply {
+pub enum Reply {
     Whole(Value, Bytes),
     Stream(Opened),
 }
@@ -133,16 +138,17 @@ fn build_body(api: Api, x: &Candidate, model: &str, body: &Value) -> Value {
         _ => {
             let mut v = body.clone();
             v["model"] = json!(model);
+            ask_usage(&mut v, x);
             return v;
         }
     };
+    ask_usage(&mut out, x);
     // 转换器按 OpenAI 官方的新写法生成；很多平台只认旧写法，多余的字段还会直接拒绝
     let official = reqwest::Url::parse(&x.platform.api_url)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.ends_with("openai.com") || h.ends_with("azure.com")))
         .unwrap_or(false);
     if let Some(o) = out.as_object_mut().filter(|_| !official) {
-        o.shift_remove("stream_options");
         if let Some(n) = o.shift_remove("max_completion_tokens") {
             o.insert("max_tokens".into(), n);
         }
@@ -150,8 +156,26 @@ fn build_body(api: Api, x: &Candidate, model: &str, body: &Value) -> Value {
     out
 }
 
+/// 流式回答默认不带用量，要专门说一声。不认这个参数的平台就不带。
+fn ask_usage(out: &mut Value, x: &Candidate) {
+    if x.platform.is_claude() {
+        return;
+    }
+    let streaming = out.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let Some(o) = out.as_object_mut() else { return };
+    if !streaming || x.platform.no_usage {
+        o.shift_remove("stream_options");
+        return;
+    }
+    let opt = o.entry("stream_options").or_insert_with(|| json!({}));
+    if !opt.is_object() {
+        *opt = json!({});
+    }
+    opt["include_usage"] = json!(true);
+}
+
 /// 给平台的请求头。只放行这几个，别的一律不带，本地 Key 绝不会混进去。
-fn outbound_headers(from: &HeaderMap, x: &Candidate, local_key: &str) -> HeaderMap {
+pub fn outbound_headers(from: &HeaderMap, x: &Candidate, local_key: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
     let mut copy = |name: &'static str| {
         if let Some(v) = from.get(name) {
@@ -186,7 +210,26 @@ pub fn auth_headers(h: &mut HeaderMap, claude: bool, key: &str) {
     put("authorization", format!("Bearer {key}"));
 }
 
-async fn attempt(st: &ProxyState, x: &Candidate, headers: HeaderMap, body: &Value, stream: bool) -> Result<Reply, Fail> {
+/// 试一次。平台因为不认识用量参数而拒绝时，去掉再发，并记住这个平台。
+async fn attempt(st: &ProxyState, x: &Candidate, headers: HeaderMap, body: &mut Value, stream: bool) -> Result<Reply, Fail> {
+    let first = send(st, x, headers.clone(), body, stream).await;
+    match &first {
+        Err(f) if f.kind == Kind::BadRequest && body.get("stream_options").is_some() && failure::dislikes_extra_field(&f.body) => {}
+        _ => return first,
+    }
+    if let Some(o) = body.as_object_mut() {
+        o.shift_remove("stream_options");
+    }
+    let again = send(st, x, headers, body, stream).await;
+    if again.is_ok() {
+        if let Ok(c) = st.pool.get() {
+            let _ = platforms::set_no_usage(&c, x.platform.id);
+        }
+    }
+    again
+}
+
+pub async fn send(st: &ProxyState, x: &Candidate, headers: HeaderMap, body: &Value, stream: bool) -> Result<Reply, Fail> {
     let path = if x.platform.is_claude() { "/v1/messages" } else { "/v1/chat/completions" };
     let req = st.client().post(join_upstream_url(&x.platform.api_url, path)).headers(headers).json(body);
     let resp = tokio::time::timeout(st.header_timeout(stream), req.send())
@@ -242,7 +285,7 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
         fits.into_iter().filter_map(|x| select::model_for(&x.platform, &asked).map(|m| (x, m))).collect();
     if plan.is_empty() {
         let (status, text) = if total == 0 {
-            (503, "还没有可用的 Key，请先在大桥里添加平台和 Key，并确认开关是打开的".to_string())
+            (503, "还没有可用的 Key，请先在大桥里放一把 Key，并确认开关是打开的".to_string())
         } else if fit_count == 0 {
             (503, "现有平台都是 Claude 格式，只能给用 Claude 接口（/v1/messages）的软件用".to_string())
         } else if select::is_auto(&asked) {
@@ -257,31 +300,35 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
 
     let mut bad_platforms: HashSet<i64> = HashSet::new();
     let mut failures: Vec<(SwitchStep, Kind)> = Vec::new();
+    // 过期的 Key 不会再用；过期后第一次有请求来，记一笔“过期，换到……”
+    let mut steps: Vec<SwitchStep> = note_expired(&st, &plan);
     for (x, model) in &plan {
         if bad_platforms.contains(&x.platform.id) || !still_usable(&st, x) {
             continue;
         }
         let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
-        *st.last_tried.lock().unwrap() = Some(x.key.id);
+        st.last_tried.lock().unwrap().set(x);
         rec.r.platform = x.platform.name.clone();
         rec.r.key_label = x.key.label.clone();
         rec.r.actual_model = model.clone();
-        rec.r.switches = failures.iter().map(|(s, _)| s.clone()).collect();
+        rec.r.switches = steps.clone();
 
         let started = now_ms();
-        let out = build_body(api, x, model, &body);
+        let mut out = build_body(api, x, model, &body);
         let result = tokio::select! {
-            r = attempt(&st, x, outbound_headers(&headers, x, &local_key), &out, streaming) => r,
+            r = attempt(&st, x, outbound_headers(&headers, x, &local_key), &mut out, streaming) => r,
             _ = stop.cancelled() => return error_reply(503, "大桥已停止"),
         };
         let fail = match result {
             Ok(reply) => {
                 st.succeeded(x, model, started, api.kind(), permit.hand_over());
-                return deliver(&st, stop, api, x.clone(), model.clone(), reply, rec);
+                let hide_usage = body.pointer("/stream_options/include_usage").and_then(Value::as_bool) != Some(true);
+                return deliver(&st, stop, api, x.clone(), model.clone(), reply, Meter::new(&out), hide_usage, rec);
             }
             Err(f) => f,
         };
         st.failed(x, model, fail.kind, &fail.text(), api.kind(), permit.hand_over());
+        rec.r.tokens += fail.tokens();
         rec.r.status_code = Some(fail.status);
         rec.r.result = fail.kind.code().into();
         if fail.kind == Kind::BadRequest {
@@ -290,10 +337,9 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
         if fail.kind.is_platform_wide() {
             bad_platforms.insert(x.platform.id);
         }
-        failures.push((
-            SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: fail.kind.code().into() },
-            fail.kind,
-        ));
+        let step = SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: fail.kind.code().into() };
+        steps.push(step.clone());
+        failures.push((step, fail.kind));
     }
     if failures.is_empty() {
         rec.r.result = "unavailable".into();
@@ -314,6 +360,20 @@ fn prepare(st: &ProxyState) -> AppResult<(Vec<Candidate>, String)> {
     Ok((list, config::local_key(&c)?))
 }
 
+fn note_expired(st: &ProxyState, plan: &[(Candidate, String)]) -> Vec<SwitchStep> {
+    let now = now_ms();
+    let late: Vec<&Candidate> = plan.iter().map(|(x, _)| x).filter(|x| !x.key.expired_noted && x.key.expired(now)).collect();
+    // 一把能用的都没有时，也谈不上“换到”
+    if late.is_empty() || !plan.iter().any(|(x, _)| x.key.usable(now)) {
+        return vec![];
+    }
+    let Ok(c) = st.pool.get() else { return vec![] };
+    late.into_iter()
+        .filter(|x| keys::note_expired(&c, &x.key).unwrap_or(false))
+        .map(|x| SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: "expired".into() })
+        .collect()
+}
+
 /// 轮到它时再看一眼：可能刚被别的请求标成休息，或被用户删掉、换掉。
 fn still_usable(st: &ProxyState, x: &Candidate) -> bool {
     let Ok(c) = st.pool.get() else { return false };
@@ -332,12 +392,25 @@ fn pass_error(st: &ProxyState, api: Api, x: &Candidate, f: &Fail) -> Response {
     error_reply(f.status, if text.is_empty() { "平台说这个请求有问题，但没有说明原因" } else { &text })
 }
 
-fn deliver(st: &Arc<ProxyState>, stop: CancellationToken, api: Api, x: Candidate, model: String, reply: Reply, mut rec: Rec) -> Response {
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    st: &Arc<ProxyState>,
+    stop: CancellationToken,
+    api: Api,
+    x: Candidate,
+    model: String,
+    reply: Reply,
+    mut meter: Meter,
+    hide_usage: bool,
+    mut rec: Rec,
+) -> Response {
     rec.r.status_code = Some(200);
     let claude_platform = x.platform.is_claude();
     let opened = match reply {
         Reply::Whole(v, raw) => {
             rec.r.result = "ok".into();
+            meter.see(&v);
+            count(&mut rec, &meter);
             return match api {
                 Api::Claude if !claude_platform => Json(openai_response_to_claude(&v)).into_response(),
                 Api::Responses => Json(chat_response_to_responses(&v, &model)).into_response(),
@@ -353,7 +426,8 @@ fn deliver(st: &Arc<ProxyState>, stop: CancellationToken, api: Api, x: Candidate
         Api::Responses => Mode::ToResponses(ResponsesStreamConverter::new(model.clone(), 0)),
     };
     let st = st.clone();
-    let body: Body = stream::relay(opened, mode, stop, move |end| {
+    let body: Body = stream::relay(opened, mode, stop, meter, hide_usage, move |end, meter| {
+        count(&mut rec, &meter);
         rec.r.result = match end {
             Ending::Ok => "ok",
             Ending::Cancelled => "cancelled",
@@ -368,6 +442,12 @@ fn deliver(st: &Arc<ProxyState>, stop: CancellationToken, api: Api, x: Candidate
         drop(rec); // 写入记录
     });
     ([("content-type", "text/event-stream"), ("cache-control", "no-cache")], body).into_response()
+}
+
+fn count(rec: &mut Rec, m: &Meter) {
+    let (n, guessed) = m.total();
+    rec.r.tokens += n;
+    rec.r.tokens_estimated = guessed;
 }
 
 fn human(ms: i64) -> String {
@@ -390,13 +470,15 @@ fn explain(st: &ProxyState, plan: &[(Candidate, String)], failures: &[(SwitchSte
     let waits: Vec<i64> = plan
         .iter()
         .filter_map(|(x, _)| {
-            let k = keys::get(conn.as_deref()?, x.key.id).ok().filter(|k| k.enabled && k.status != "invalid")?;
+            let k = keys::get(conn.as_deref()?, x.key.id).ok().filter(|k| k.enabled && k.status != "invalid" && !k.expired(now))?;
             let platform = st.breakers.remaining(x.platform.id, Instant::now()).as_millis() as i64;
             Some(k.rest_ms(now).max(platform))
         })
         .collect();
     let Some(soonest) = waits.into_iter().min() else {
-        return (503, "所有 Key 都失效了，请在大桥里更换 Key 或点“重新测试”".into(), None);
+        let late = plan.iter().any(|(x, _)| x.key.expired(now));
+        let text = if late { "所有 Key 都过期或失效了，请打开大桥改日期或换一把" } else { "所有 Key 都失效了，请在大桥里更换 Key 或点“重新测试”" };
+        return (503, text.into(), None);
     };
     if soonest > 0 {
         let secs = (soonest as u64).div_ceil(1000);
@@ -435,13 +517,13 @@ pub async fn test_key(st: &ProxyState, key_id: i64) -> AppResult<&'static str> {
         if platform.model.is_empty() {
             return msg("请先选默认模型，再测试");
         }
-        Candidate { platform, key }
+        Candidate { platform, key, soon: None }
     };
     let model = x.platform.model.clone();
-    let body = json!({"model":model,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]});
+    let mut body = json!({"model":model,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]});
     let started = now_ms();
     let wait = std::time::Duration::from_secs(45);
-    let r = tokio::time::timeout(wait, attempt(st, &x, outbound_headers(&HeaderMap::new(), &x, ""), &body, false))
+    let r = tokio::time::timeout(wait, attempt(st, &x, outbound_headers(&HeaderMap::new(), &x, ""), &mut body, false))
         .await
         .unwrap_or_else(|_| Err(Fail::new(Kind::Timeout)));
     // 用户主动测试：先清掉旧状态，再记这次的结果
@@ -453,12 +535,18 @@ pub async fn test_key(st: &ProxyState, key_id: i64) -> AppResult<&'static str> {
         }
     }
     match r {
-        Ok(_) => {
+        Ok(reply) => {
+            if let Reply::Whole(v, _) = reply {
+                let mut m = Meter::new(&body);
+                m.see(&v);
+                st.count_tokens(m.total().0);
+            }
             st.breakers.force_close(x.platform.id);
             st.succeeded(&x, &model, started, InboundKind::OpenAi, false);
             Ok("ok")
         }
         Err(f) => {
+            st.count_tokens(f.tokens());
             st.failed(&x, &model, f.kind, &f.text(), InboundKind::OpenAi, false);
             Ok(f.kind.code())
         }

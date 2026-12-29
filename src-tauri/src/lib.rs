@@ -4,6 +4,7 @@ mod app;
 mod commands;
 mod error;
 mod proxy;
+mod remind;
 mod secret;
 mod store;
 mod transform;
@@ -29,10 +30,15 @@ pub fn run() {
         // 必须第一个注册：重复打开时回到已有窗口，不再开一份
         .plugin(tauri_plugin_single_instance::init(|app, _, _| window::show(app)))
         .plugin(tauri_plugin_autostart::Builder::new().args([window::HIDDEN_ARG]).build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| Ok(setup(app.handle())?))
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
-            commands::add_platform,
+            commands::save_platforms,
+            commands::probe_platform,
+            commands::find_known,
+            commands::read_clipboard,
             commands::update_platform,
             commands::delete_platform,
             commands::reorder_platforms,
@@ -40,6 +46,7 @@ pub fn run() {
             commands::add_keys,
             commands::update_key,
             commands::replace_key,
+            commands::set_key_expiry,
             commands::delete_key,
             commands::test_key,
             commands::start_server,
@@ -47,11 +54,15 @@ pub fn run() {
             commands::save_settings,
             commands::get_autostart,
             commands::set_autostart,
-            commands::copy_address,
-            commands::copy_local_key,
+            commands::copy_connection,
             commands::regenerate_local_key,
             commands::list_records,
             commands::clear_records,
+            commands::copy_image,
+            commands::save_image,
+            commands::open_link,
+            commands::go,
+            commands::quit_app,
             commands::window_ready,
         ])
         .build(tauri::generate_context!())
@@ -80,6 +91,8 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let st = Arc::new(ProxyState::new(pool, Arc::new(move || ring.notify_one()))?);
     handle.manage(App::new(st));
     window::setup(handle);
+    #[cfg(target_os = "macos")]
+    mac_menu(handle)?;
     if let Err(e) = tray::build(handle) {
         tracing::warn!("托盘图标没有显示出来：{e}");
     }
@@ -94,6 +107,7 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = h.emit("changed", ());
             }
             tray::refresh(&h);
+            remind::check(&h);
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
     });
@@ -102,6 +116,43 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::spawn(async move {
         if let Err(e) = h.state::<App>().start().await {
             tracing::warn!("{e}");
+        }
+    });
+    Ok(())
+}
+
+/// Mac 屏幕顶上的应用菜单。“编辑”一栏不能少，不然 ⌘C、⌘V 用不了。
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+    let en = app.state::<App>().settings().is_ok_and(|s| s.language == "en");
+    let t = |zh: &'static str, e: &'static str| if en { e } else { zh };
+    let about = MenuItemBuilder::with_id("about", t("关于大桥", "About BigBridge")).build(app)?;
+    let main = SubmenuBuilder::new(app, "BigBridge")
+        .item(&about)
+        .separator()
+        .hide_with_text(t("隐藏大桥", "Hide BigBridge"))
+        .hide_others_with_text(t("隐藏其他", "Hide Others"))
+        .separator()
+        .quit_with_text(t("退出大桥", "Quit BigBridge"))
+        .build()?;
+    let edit = SubmenuBuilder::new(app, t("编辑", "Edit"))
+        .undo_with_text(t("撤销", "Undo"))
+        .redo_with_text(t("重做", "Redo"))
+        .separator()
+        .cut_with_text(t("剪切", "Cut"))
+        .copy_with_text(t("拷贝", "Copy"))
+        .paste_with_text(t("粘贴", "Paste"))
+        .select_all_with_text(t("全选", "Select All"))
+        .build()?;
+    let window = SubmenuBuilder::new(app, t("窗口", "Window"))
+        .minimize_with_text(t("最小化", "Minimize"))
+        .close_window_with_text(t("关闭窗口", "Close Window"))
+        .build()?;
+    app.set_menu(MenuBuilder::new(app).items(&[&main, &edit, &window]).build()?)?;
+    app.on_menu_event(|app, e| {
+        if e.id() == "about" {
+            window::go(app, "about");
         }
     });
     Ok(())

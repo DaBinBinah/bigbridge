@@ -6,4 +6,4 @@ mod json_canonical;
 pub mod responses_chat;
 pub mod streaming;
 mod types;
-mod usage;
+pub mod usage;

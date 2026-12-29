@@ -2,9 +2,10 @@
 
 use std::fmt;
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::Deserialize;
 
-use super::now_ms;
+use super::{expiry, now_ms};
 use crate::error::{msg, AppResult};
 use crate::secret::{mask, short};
 
@@ -30,6 +31,10 @@ pub struct PlatformKey {
     pub cooldown_streak: i64,
     pub last_error: String,
     pub last_used_at: Option<i64>,
+    /// 有效期，写法见 store/expiry.rs
+    pub expiry: String,
+    /// 过期后换下一把，已经在记录里写过一次
+    pub expired_noted: bool,
 }
 
 // 手写：打印到日志时只有遮住的 Key
@@ -40,12 +45,35 @@ impl fmt::Debug for PlatformKey {
 }
 
 impl PlatformKey {
+    /// 还没保存、只用来测试的 Key。
+    pub fn draft(key: &str) -> Self {
+        Self {
+            id: 0,
+            platform_id: 0,
+            api_key: key.trim().into(),
+            label: String::new(),
+            enabled: true,
+            status: String::new(),
+            status_reason: String::new(),
+            cooldown_until: None,
+            cooldown_streak: 0,
+            last_error: String::new(),
+            last_used_at: None,
+            expiry: String::new(),
+            expired_noted: false,
+        }
+    }
+
     /// 还要休息多少毫秒；0 表示不在休息。
     pub fn rest_ms(&self, now: i64) -> i64 {
         self.cooldown_until.map_or(0, |t| (t - now).max(0))
     }
+    pub fn expired(&self, now: i64) -> bool {
+        expiry::expired(&self.expiry, expiry::wall(now))
+    }
+    /// 每次选之前都现算有没有过期，电脑睡醒后也不会用错。
     pub fn usable(&self, now: i64) -> bool {
-        self.enabled && self.status != "invalid" && self.rest_ms(now) == 0
+        self.enabled && self.status != "invalid" && self.rest_ms(now) == 0 && !self.expired(now)
     }
 }
 
@@ -62,6 +90,8 @@ fn from_row(r: &Row) -> rusqlite::Result<PlatformKey> {
         cooldown_streak: r.get("cooldown_streak")?,
         last_error: r.get("last_error")?,
         last_used_at: r.get("last_used_at")?,
+        expiry: r.get("expiry")?,
+        expired_noted: r.get("expired_noted")?,
     })
 }
 
@@ -89,16 +119,6 @@ fn clean_key(line: &str) -> AppResult<Option<String>> {
     Ok(Some(k.to_string()))
 }
 
-/// 粘贴内容里的第一把 Key。
-pub fn first_key(text: &str) -> AppResult<Option<String>> {
-    for line in text.lines() {
-        if let Some(k) = clean_key(line)? {
-            return Ok(Some(k));
-        }
-    }
-    Ok(None)
-}
-
 /// 默认备注：主号、小号、小号 2……
 fn next_label(used: &[String], lang: &str) -> String {
     let (main, spare) = if lang == "en" { ("Main", "Spare") } else { ("主号", "小号") };
@@ -111,27 +131,62 @@ fn next_label(used: &[String], lang: &str) -> String {
         .unwrap()
 }
 
+/// 界面识别出来、要加的一把 Key。
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewKey {
+    pub key: String,
+    pub expiry: String,
+    /// 保存前已经测过能用
+    pub ok: bool,
+}
+
 /// 一行一把，自动去掉空行和重复。返回（新加几把，重复几把）。
+#[cfg(test)]
 pub fn add_many(c: &mut Connection, platform_id: i64, text: &str, lang: &str) -> AppResult<(usize, usize)> {
-    let mut list = Vec::new();
-    for line in text.lines() {
-        list.extend(clean_key(line)?);
+    let list: Vec<NewKey> = text.lines().map(|l| NewKey { key: l.into(), ..Default::default() }).collect();
+    let tx = c.transaction()?;
+    let r = add_list(&tx, platform_id, &list, lang)?;
+    tx.commit()?;
+    Ok(r)
+}
+
+/// 到期提醒发到哪一步了：0 没发，1 发过“快到期”，2 发过“今天到期”。
+/// 加 Key 或改日期时用户刚看过日期，已经在 3 天内的不用马上再提醒。
+fn remind_stage(e: &str) -> i64 {
+    match expiry::days_left(e, expiry::wall(now_ms())) {
+        Some(d) if d <= 0 => 2,
+        Some(1..=3) => 1,
+        _ => 0,
     }
-    if list.is_empty() {
+}
+
+/// 自动去掉空的和重复的。返回（新加几把，重复几把）。
+pub fn add_list(tx: &Connection, platform_id: i64, list: &[NewKey], lang: &str) -> AppResult<(usize, usize)> {
+    let mut clean = Vec::new();
+    for k in list {
+        if let Some(v) = clean_key(&k.key)? {
+            clean.push((v, expiry::clean(&k.expiry)?, k.ok));
+        }
+    }
+    if clean.is_empty() {
         return msg("还没有粘贴 Key");
     }
-    let tx = c.transaction()?;
     let mut labels: Vec<String> = tx
         .prepare("SELECT label FROM platform_keys WHERE platform_id = ?1")?
         .query_map([platform_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     let (mut added, mut dup) = (0, 0);
-    for k in list {
+    let now = now_ms();
+    for (k, exp, ok) in clean {
         let label = next_label(&labels, lang);
         let n = tx.execute(
-            "INSERT OR IGNORE INTO platform_keys(platform_id, api_key, label, created_at, sort_order)
-             VALUES(?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM platform_keys WHERE platform_id = ?1))",
-            params![platform_id, k, label, now_ms()],
+            "INSERT OR IGNORE INTO platform_keys(platform_id, api_key, label, created_at, expiry, status, reminded, expired_noted, sort_order)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM platform_keys WHERE platform_id = ?1))",
+            params![
+                platform_id, k, label, now, exp, if ok { "ok" } else { "unknown" },
+                remind_stage(&exp), expiry::expired(&exp, expiry::wall(now))
+            ],
         )?;
         if n == 1 {
             added += 1;
@@ -140,8 +195,55 @@ pub fn add_many(c: &mut Connection, platform_id: i64, text: &str, lang: &str) ->
             dup += 1;
         }
     }
-    tx.commit()?;
     Ok((added, dup))
+}
+
+/// 这把 Key 已经在哪里了：（平台名，备注）。
+pub fn find(c: &Connection, key: &str) -> AppResult<Option<(String, String)>> {
+    let r = c.query_row(
+        "SELECT p.name, k.label FROM platform_keys k JOIN platforms p ON p.id = k.platform_id WHERE k.api_key = ?1 LIMIT 1",
+        [key.trim()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    Ok(r.optional()?)
+}
+
+pub fn set_expiry(c: &Connection, id: i64, text: &str) -> AppResult<()> {
+    let e = expiry::clean(text)?;
+    c.execute(
+        "UPDATE platform_keys SET expiry=?2, reminded=?3, expired_noted=?4 WHERE id=?1",
+        params![id, e, remind_stage(&e), expiry::expired(&e, expiry::wall(now_ms()))],
+    )?;
+    Ok(())
+}
+
+/// 过期后第一次有请求来：记一笔“过期，换到……”。只有第一个来的返回 true。
+pub fn note_expired(c: &Connection, k: &PlatformKey) -> AppResult<bool> {
+    Ok(c.execute(
+        "UPDATE platform_keys SET expired_noted=1 WHERE id=?1 AND expired_noted=0 AND expiry=?2",
+        params![k.id, k.expiry],
+    )? == 1)
+}
+
+/// 该提醒的 Key：（平台名，备注，还剩几天），取出来就标成已提醒。3 天内一次，当天再一次。
+pub fn take_reminders(c: &Connection) -> AppResult<Vec<(String, String, i64)>> {
+    let now = expiry::wall(now_ms());
+    let mut st = c.prepare_cached(
+        "SELECT k.id, p.name, k.label, k.expiry, k.reminded FROM platform_keys k JOIN platforms p ON p.id = k.platform_id
+         WHERE k.enabled AND p.enabled AND k.status <> 'invalid' AND k.expiry NOT IN ('', 'never') AND k.reminded < 2 ORDER BY k.expiry, k.id",
+    )?;
+    let rows: Vec<(i64, String, String, String, i64)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for (id, platform, label, e, stage) in rows {
+        let Some(days) = expiry::days_left(&e, now) else { continue };
+        if expiry::expired(&e, now) || days > 3 || (days > 0 && stage >= 1) {
+            continue;
+        }
+        c.execute("UPDATE platform_keys SET reminded=?2 WHERE id=?1", params![id, if days == 0 { 2 } else { 1 }])?;
+        out.push((platform, label, days));
+    }
+    Ok(out)
 }
 
 pub fn update(c: &Connection, id: i64, label: Option<&str>, enabled: Option<bool>) -> AppResult<()> {
@@ -159,8 +261,9 @@ pub fn update(c: &Connection, id: i64, label: Option<&str>, enabled: Option<bool
     Ok(())
 }
 
-/// 换成新的 Key，状态从头算，备注保留。
-pub fn replace(c: &Connection, id: i64, text: &str) -> AppResult<()> {
+/// 换成新的 Key，状态和有效期从头算，备注保留。
+pub fn replace(c: &Connection, id: i64, text: &str, new_expiry: &str) -> AppResult<()> {
+    expiry::clean(new_expiry)?;
     let Some(k) = clean_key(text)? else { return msg("还没有粘贴 Key") };
     let n = c.execute(
         "UPDATE OR IGNORE platform_keys SET api_key=?2, status='unknown', status_reason='', cooldown_until=NULL,
@@ -170,7 +273,7 @@ pub fn replace(c: &Connection, id: i64, text: &str) -> AppResult<()> {
     if n == 0 {
         return msg("这把 Key 已经在这个平台里了");
     }
-    Ok(())
+    set_expiry(c, id, new_expiry)
 }
 
 pub fn delete(c: &Connection, id: i64) -> AppResult<()> {
@@ -301,8 +404,8 @@ mod tests {
         add_many(&mut c, id, "sk-aaaaaa1\nsk-bbbbbb2", "zh").unwrap();
         let old = list_all(&c).unwrap().remove(0);
         mark_invalid(&c, &old, "bad").unwrap();
-        assert!(replace(&c, old.id, "sk-bbbbbb2").is_err(), "不能换成已有的另一把");
-        replace(&c, old.id, " sk-newnew9 ").unwrap();
+        assert!(replace(&c, old.id, "sk-bbbbbb2", "").is_err(), "不能换成已有的另一把");
+        replace(&c, old.id, " sk-newnew9 ", "").unwrap();
         mark_invalid(&c, &old, "bad").unwrap();
         let k = get(&c, old.id).unwrap();
         assert_eq!((k.status.as_str(), k.label.as_str(), k.api_key.as_str()), ("unknown", "主号", "sk-newnew9"));

@@ -1,9 +1,11 @@
 //! 本机数据库。所有数据只存在这台电脑上。
 
 pub mod config;
+pub mod expiry;
 pub mod keys;
 pub mod platforms;
 pub mod records;
+pub mod tokens;
 
 use std::path::Path;
 
@@ -68,10 +70,34 @@ CREATE TABLE daily_counts (
     requests INTEGER NOT NULL DEFAULT 0,
     switches INTEGER NOT NULL DEFAULT 0
 );
+", "
+ALTER TABLE platforms ADD COLUMN no_usage INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE platform_keys ADD COLUMN expiry TEXT NOT NULL DEFAULT '';
+ALTER TABLE platform_keys ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE platform_keys ADD COLUMN expired_noted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE request_records ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE request_records ADD COLUMN tokens_estimated INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE daily_tokens (
+    day    TEXT PRIMARY KEY,
+    tokens INTEGER NOT NULL DEFAULT 0
+);
 "];
 
+#[cfg(not(test))]
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+// 测试里可以把钟拨快，模拟过了 0 点或电脑睡醒
+#[cfg(test)]
+thread_local!(static OFFSET: std::cell::Cell<i64> = const { std::cell::Cell::new(0) });
+#[cfg(test)]
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis() + OFFSET.with(|o| o.get())
+}
+#[cfg(test)]
+pub fn set_clock_offset(ms: i64) {
+    OFFSET.with(|o| o.set(ms));
 }
 
 /// 打开数据库（没有就新建）并升级到最新版本。

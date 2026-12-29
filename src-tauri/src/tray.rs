@@ -1,4 +1,4 @@
-//! 托盘小菜单：运行状态、正在用的平台、打开大桥、复制地址、暂停或启动、退出。
+//! 托盘图标。左键打开小窗；右键（以及没有小窗的 Linux）是普通菜单，内容一样。
 
 use std::sync::Mutex;
 
@@ -33,7 +33,7 @@ fn texts(app: &App) -> [String; COUNT] {
         state,
         using,
         pick("打开大桥", "Open BigBridge"),
-        pick("复制地址", "Copy address"),
+        pick("连接软件", "Connect an app"),
         if st.running { pick("暂停", "Pause") } else { pick("启动", "Start") },
         pick("退出", "Quit"),
     ]
@@ -46,7 +46,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         item("state", 0, false)?,
         item("using", 1, false)?,
         item("open", 2, true)?,
-        item("copy", 3, true)?,
+        item("connect", 3, true)?,
         item("toggle", 4, true)?,
         item("quit", 5, true)?,
     ];
@@ -58,16 +58,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip("BigBridge")
         .menu(&menu)
-        // Mac 习惯点一下就出菜单；Windows 习惯左键打开窗口、右键出菜单
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        // Linux 收不到点击，只能用菜单
+        .show_menu_on_left_click(cfg!(target_os = "linux"))
         .on_menu_event(|app, e| match e.id.as_ref() {
             "open" => crate::window::show(app),
-            "copy" => {
-                let r = app.state::<App>().address().and_then(crate::commands::copy_text);
-                if let Err(e) = r {
-                    tracing::warn!("{e}");
-                }
-            }
+            "connect" => crate::window::go(app, "connect"),
             "toggle" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -84,9 +79,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
-            let left = matches!(e, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. });
-            if left && !cfg!(target_os = "macos") {
-                crate::window::show(tray.app_handle());
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = e {
+                crate::window::toggle_popup(tray.app_handle(), rect);
             }
         });
     if cfg!(target_os = "macos") {

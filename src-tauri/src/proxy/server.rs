@@ -98,7 +98,7 @@ async fn check_key(State(ctx): State<Ctx>, req: Request, next: Next) -> Response
     if key_matches(req.headers(), &key) {
         return next.run(req).await;
     }
-    error_reply(401, "本地访问 Key 不对。请在大桥的“设置”里复制本地访问 Key，填到这个软件的 API Key 里")
+    error_reply(401, "大桥的 Key 不对。请打开大桥，点“连接别的软件”，把 Key 重新复制到这个软件里")
 }
 
 /// 有人会把地址多填或少填一段 /v1，都认。

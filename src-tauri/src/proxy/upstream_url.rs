@@ -29,7 +29,7 @@ pub fn join_upstream_url(api_url: &str, api_path: &str) -> String {
     format!("{s}{path}")
 }
 
-fn has_api_version(url: &str) -> bool {
+pub fn has_api_version(url: &str) -> bool {
     VERSION_IN_PATH.is_match(pathname(url))
 }
 

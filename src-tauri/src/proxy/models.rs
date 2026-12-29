@@ -10,7 +10,20 @@ use super::forward::auth_headers;
 use super::upstream_url::join_upstream_url;
 use crate::error::{msg, AppResult};
 
+/// 给界面用：出错时是一句能直接看的话。
 pub async fn fetch(client: &reqwest::Client, api_url: &str, claude: bool, key: &str) -> AppResult<Vec<String>> {
+    match list(client, api_url, claude, key).await {
+        Ok(l) if !l.is_empty() => Ok(l),
+        Ok(_) => msg("平台没有给出模型列表，可以直接手填模型名"),
+        Err((Kind::Timeout, ..)) => msg("平台没有回应，请检查网络，或直接手填模型名"),
+        Err((Kind::Network, ..)) => msg("连不上这个平台，请检查网址和网络，或直接手填模型名"),
+        Err((Kind::Invalid, ..)) => msg("平台说这把 Key 无效，请检查有没有复制完整"),
+        Err(_) => msg("平台没有给出模型列表，可以直接手填模型名"),
+    }
+}
+
+/// 出错时返回（哪种问题，状态码，平台的说明）。
+pub async fn list(client: &reqwest::Client, api_url: &str, claude: bool, key: &str) -> Result<Vec<String>, (Kind, u16, String)> {
     let mut h = HeaderMap::new();
     auth_headers(&mut h, claude, key);
     if claude {
@@ -23,22 +36,15 @@ pub async fn fetch(client: &reqwest::Client, api_url: &str, claude: bool, key: &
         .timeout(Duration::from_secs(20));
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(e) if e.is_timeout() => return msg("平台没有回应，请检查网络，或直接手填模型名"),
-        Err(_) => return msg("连不上这个平台，请检查地址和网络，或直接手填模型名"),
+        Err(e) if e.is_timeout() => return Err((Kind::Timeout, 0, String::new())),
+        Err(_) => return Err((Kind::Network, 0, String::new())),
     };
     let (status, head) = (resp.status().as_u16(), resp.headers().clone());
     let body = resp.bytes().await.unwrap_or_default();
     if !(200..300).contains(&status) {
-        return msg(match failure::classify(status, &head, &body) {
-            Kind::Invalid => "平台说这把 Key 无效，请检查有没有复制完整".to_string(),
-            _ => format!("平台没有给出模型列表（{status}），可以直接手填模型名"),
-        });
+        return Err((failure::classify(status, &head, &body), status, failure::message_of(&body)));
     }
-    let list = parse(&serde_json::from_slice(&body).unwrap_or(Value::Null));
-    if list.is_empty() {
-        return msg("平台没有给出模型列表，可以直接手填模型名");
-    }
-    Ok(list)
+    Ok(parse(&serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
 fn parse(v: &Value) -> Vec<String> {

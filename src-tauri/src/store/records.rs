@@ -3,6 +3,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use super::tokens;
 use crate::error::AppResult;
 
 const KEEP: i64 = 200;
@@ -32,6 +33,10 @@ pub struct RequestRecord {
     pub status_code: Option<u16>,
     pub duration_ms: i64,
     pub switches: Vec<SwitchStep>,
+    /// 输入加输出
+    pub tokens: i64,
+    /// 平台没告诉用量，是估算的
+    pub tokens_estimated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -41,17 +46,17 @@ pub struct TodayCounts {
 }
 
 fn today_key() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    tokens::today().to_string()
 }
 
 pub fn insert(c: &mut Connection, r: &RequestRecord) -> AppResult<()> {
     let tx = c.transaction()?;
     tx.execute(
-        "INSERT INTO request_records(ts, platform, key_label, model, actual_model, result, status_code, duration_ms, switches)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO request_records(ts, platform, key_label, model, actual_model, result, status_code, duration_ms, switches, tokens, tokens_estimated)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             r.ts, r.platform, r.key_label, r.model, r.actual_model, r.result, r.status_code, r.duration_ms,
-            serde_json::to_string(&r.switches).unwrap_or_default()
+            serde_json::to_string(&r.switches).unwrap_or_default(), r.tokens, r.tokens_estimated
         ],
     )?;
     tx.execute("DELETE FROM request_records WHERE id <= (SELECT MAX(id) FROM request_records) - ?1", [KEEP])?;
@@ -61,6 +66,7 @@ pub fn insert(c: &mut Connection, r: &RequestRecord) -> AppResult<()> {
         params![today_key(), r.switches.len() as i64],
     )?;
     tx.execute("DELETE FROM daily_counts WHERE day < ?1", [today_key()])?;
+    tokens::add(&tx, r.tokens)?;
     tx.commit()?;
     Ok(())
 }
@@ -80,6 +86,8 @@ pub fn list_recent(c: &Connection) -> AppResult<Vec<RequestRecord>> {
                 result: r.get("result")?,
                 status_code: r.get("status_code")?,
                 duration_ms: r.get("duration_ms")?,
+                tokens: r.get("tokens")?,
+                tokens_estimated: r.get("tokens_estimated")?,
                 switches: serde_json::from_str(&r.get::<_, String>("switches")?).unwrap_or_default(),
             })
         })?
@@ -87,7 +95,7 @@ pub fn list_recent(c: &Connection) -> AppResult<Vec<RequestRecord>> {
     Ok(rows)
 }
 
-/// 清空记录；今天的次数保留。
+/// 清空记录；今天的次数和 Token 总数保留。
 pub fn clear(c: &Connection) -> AppResult<()> {
     c.execute("DELETE FROM request_records", [])?;
     Ok(())

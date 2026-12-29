@@ -11,6 +11,7 @@ use crate::proxy::server::{start_proxy, ProxyHandle};
 use crate::secret::mask;
 use crate::store::config::{self, Settings, SettingsPatch};
 use crate::store::records::{self, TodayCounts};
+use crate::store::tokens::{self, Totals};
 use crate::store::{keys, now_ms, platforms};
 
 pub struct App {
@@ -38,6 +39,7 @@ pub struct KeyView {
     cooldown_until: Option<i64>,
     last_error: String,
     last_used_at: Option<i64>,
+    expiry: String,
 }
 
 #[derive(Serialize)]
@@ -55,6 +57,7 @@ pub struct PlatformView {
 pub struct Current {
     pub platform: String,
     pub key_label: String,
+    key_id: i64,
 }
 
 /// 界面需要的全部数据。里面没有任何完整 Key。
@@ -66,6 +69,9 @@ pub struct Snapshot {
     current: Option<Current>,
     settings: Settings,
     today: TodayCounts,
+    tokens: Totals,
+    /// 有没有别的软件用大桥成功过
+    connected: bool,
     address: String,
     local_key: String,
     version: &'static str,
@@ -153,7 +159,7 @@ impl App {
 
     pub fn current(&self) -> Option<Current> {
         let x = self.st.current().ok().flatten()?;
-        Some(Current { platform: x.platform.name, key_label: x.key.label })
+        Some(Current { platform: x.platform.name, key_label: x.key.label, key_id: x.key.id })
     }
 
     pub fn snapshot(&self) -> AppResult<Snapshot> {
@@ -180,6 +186,8 @@ impl App {
             status: self.status(),
             current,
             today: records::today(&c)?,
+            tokens: tokens::totals(&c)?,
+            connected: config::get_value(&c, config::CONNECTED)?.is_some(),
             address: format!("http://127.0.0.1:{}/v1", settings.port),
             local_key: mask(&config::local_key(&c)?),
             settings,
@@ -199,6 +207,7 @@ fn key_view(k: keys::PlatformKey) -> KeyView {
         cooldown_until: k.cooldown_until,
         last_error: k.last_error,
         last_used_at: k.last_used_at,
+        expiry: k.expiry,
     }
 }
 

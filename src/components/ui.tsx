@@ -71,7 +71,7 @@ export function Input({ className, ...p }: ComponentProps<"input">) {
 }
 
 export function Textarea({ className, ...p }: ComponentProps<"textarea">) {
-  return <textarea {...plainText} className={cn(field, "block resize-none rounded-[10px] px-3 py-2.5 leading-normal", className)} {...p} />;
+  return <textarea {...plainText} className={cn(field, "block resize-none rounded-[10px] px-3 pt-2.5 pb-1 leading-normal", className)} {...p} />;
 }
 
 /** 系统自带的下拉选择，外面套上我们的样子。 */
@@ -145,11 +145,12 @@ export function Status({ look, className }: { look: Look; className?: string }) 
 const expiryColor: Record<ExpiryTone, string> = { normal: "text-sub", soon: "text-warn", expired: "text-err" };
 
 /** 有效期文字：快到期橙色加时钟，过期红色。 */
-export function ExpiryText({ view, className }: { view: { text: string; tone: ExpiryTone }; className?: string }) {
+export function ExpiryText({ view, className, link }: { view: { text: string; tone: ExpiryTone }; className?: string; link?: boolean }) {
   return (
     <span className={cn("flex min-w-0 items-center gap-[5px] text-xs tabular-nums", expiryColor[view.tone], className)}>
       {view.tone !== "normal" && <Clock size={13} strokeWidth={1.8} className="shrink-0" />}
-      <span className="truncate">{view.text}</span>
+      {/* 横线直接加在文字上，Windows 上才显示得出来；多留 2px 免得被切掉 */}
+      <span className={cn("truncate", link && "-mb-0.5 pb-0.5 underline decoration-icon underline-offset-3")}>{view.text}</span>
     </span>
   );
 }

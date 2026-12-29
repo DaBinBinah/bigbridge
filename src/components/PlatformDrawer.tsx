@@ -172,9 +172,9 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
               aria-label={t("editExpiry", { name: k.label })}
               aria-expanded={editing === "date"}
               onClick={() => setEditing(editing === "date" ? "" : "date")}
-              className="min-w-0 underline decoration-icon underline-offset-3 hover:opacity-75"
+              className="min-w-0 hover:opacity-75"
             >
-              <ExpiryText view={expiryView(expiry, new Date(now), lang)} />
+              <ExpiryText link view={expiryView(expiry, new Date(now), lang)} />
             </button>
           </div>
         </div>
@@ -251,7 +251,7 @@ function MoreKeys({ p }: { p: Platform }) {
       <label htmlFor="more-keys" className="text-xs text-sub">
         {t("moreKeys")}
       </label>
-      <Textarea id="more-keys" className="h-[62px] bg-card py-[9px]" placeholder={t("moreKeysPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} />
+      <Textarea id="more-keys" className="h-[62px] bg-card pt-[9px]" placeholder={t("moreKeysPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} />
       <Button look="main" className="self-end" disabled={!text.trim()} onClick={add}>
         {t("add")}
       </Button>

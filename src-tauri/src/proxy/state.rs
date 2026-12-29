@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 use super::breaker::{BreakerRegistry, InboundKind};
 use super::failure::Kind;
+use super::lanes::Lanes;
 use super::select::{self, Candidate, Last};
 use super::stop::{self, Stop};
 use crate::error::{AppError, AppResult};
@@ -26,6 +27,9 @@ pub struct ProxyState {
     /// 上次成功的是哪把（界面显示“正在用”）
     last_ok: Mutex<Option<i64>>,
     header_timeout: Mutex<Option<Duration>>,
+    /// 每把 Key 正在进行几个请求
+    pub lanes: Arc<Lanes>,
+    queue_time: Mutex<Duration>,
     /// 拉列表和检查默认模型一次只做一件，免得同一个平台测两遍
     pub model_job: tokio::sync::Mutex<()>,
 }
@@ -59,6 +63,8 @@ impl ProxyState {
             last_tried: Mutex::default(),
             last_ok: Mutex::new(None),
             header_timeout: Mutex::new(None),
+            lanes: Arc::default(),
+            queue_time: Mutex::new(Duration::from_secs(120)),
             model_job: Default::default(),
         })
     }
@@ -81,6 +87,15 @@ impl ProxyState {
     #[cfg(test)]
     pub fn set_header_timeout(&self, d: Duration) {
         *self.header_timeout.lock().unwrap() = Some(d);
+    }
+
+    /// 能用的 Key 都满了时，最多排队等这么久。
+    pub fn queue_time(&self) -> Duration {
+        *self.queue_time.lock().unwrap()
+    }
+    #[cfg(test)]
+    pub fn set_queue_time(&self, d: Duration) {
+        *self.queue_time.lock().unwrap() = d;
     }
 
     /// 按现在的用法排先后。

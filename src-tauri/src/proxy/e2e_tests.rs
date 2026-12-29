@@ -20,6 +20,8 @@ use crate::proxy::forward::ProxyState;
 use crate::proxy::server::{start_proxy, ProxyHandle};
 use crate::store::{self, config, keys, model_list, platforms, records, DbPool};
 
+/// 同时来很多请求。
+mod crowd;
 /// 有效期、Token 统计、自动测试。
 mod more;
 /// 平台的模型列表和默认模型。

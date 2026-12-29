@@ -5,6 +5,7 @@ mod breaker;
 mod e2e_tests;
 mod failure;
 pub mod forward;
+mod lanes;
 pub mod models;
 pub mod probe;
 mod select;

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::breaker::InboundKind;
 use super::failure::{self, Kind};
+use super::lanes::Seat;
 use super::select::{self, Candidate};
 use super::state::Rec;
 pub use super::state::{build_client, ProxyState};
@@ -328,44 +329,96 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
     let mut failures: Vec<(SwitchStep, Kind)> = Vec::new();
     // 过期的 Key 不会再用；过期后第一次有请求来，记一笔“过期，换到……”
     let mut steps: Vec<SwitchStep> = note_expired(&st, &plan);
-    for (x, model) in &plan {
-        if bad_platforms.contains(&x.platform.id) || !still_usable(&st, x) {
-            continue;
-        }
-        let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
-        st.last_tried.lock().unwrap().set(x.key.id);
-        rec.r.platform = x.platform.name.clone();
-        rec.r.key_label = x.key.label.clone();
-        rec.r.actual_model = model.clone();
-        rec.r.switches = steps.clone();
-
-        let started = now_ms();
-        let mut out = build_body(api, x, model, &body);
-        let result = tokio::select! {
-            r = attempt(&st, x, outbound_headers(&headers, x, &local_key), &mut out, streaming) => r,
-            _ = stop.cancelled() => return error_reply(503, "大桥已停止"),
-        };
-        let fail = match result {
-            Ok(reply) => {
-                st.succeeded(x, model, started, api.kind(), permit.hand_over());
-                let hide_usage = body.pointer("/stream_options/include_usage").and_then(Value::as_bool) != Some(true);
-                return deliver(&st, stop, api, x.clone(), model.clone(), reply, Meter::new(&out), hide_usage, rec);
+    // 每把 Key 只试一次。只有因为同时太多被拒绝的，等它空出来再试
+    let mut tried: HashSet<i64> = HashSet::new();
+    let deadline = tokio::time::Instant::now() + st.queue_time();
+    let mut queued = false;
+    let too_late = loop {
+        // 先拿号再看有没有位置，中间让出来的才不会错过
+        let freed = st.lanes.freed();
+        let mut full = false;
+        // 排队的时候用户可能换了用法、关了平台
+        let allowed = queued.then(|| allowed_now(&st));
+        for (x, model) in &plan {
+            if tried.contains(&x.key.id)
+                || bad_platforms.contains(&x.platform.id)
+                || allowed.as_ref().is_some_and(|a| !a.contains(&x.key.id))
+                || !still_usable(&st, x)
+            {
+                continue;
             }
-            Err(f) => f,
+            let Some(permit) = Permit::take(&st, x.platform.id) else { continue };
+            let Some(mut seat) = st.lanes.take(x.key.id) else {
+                full = true;
+                note_busy(&mut steps, x);
+                continue;
+            };
+            st.last_tried.lock().unwrap().set(x.key.id);
+            rec.r.platform = x.platform.name.clone();
+            rec.r.key_label = x.key.label.clone();
+            rec.r.actual_model = model.clone();
+            // 等它空出来又用上了，就不算换过
+            rec.r.switches = steps.iter().filter(|s| !is_busy(s, x)).cloned().collect();
+
+            let started = now_ms();
+            let mut out = build_body(api, x, model, &body);
+            let result = tokio::select! {
+                r = attempt(&st, x, outbound_headers(&headers, x, &local_key), &mut out, streaming) => r,
+                _ = stop.cancelled() => return error_reply(503, "大桥已停止"),
+            };
+            let fail = match result {
+                Ok(reply) => {
+                    st.succeeded(x, model, started, api.kind(), permit.hand_over());
+                    let hide_usage = body.pointer("/stream_options/include_usage").and_then(Value::as_bool) != Some(true);
+                    return deliver(&st, stop, api, x.clone(), model.clone(), reply, Meter::new(&out), hide_usage, rec, seat);
+                }
+                Err(f) => f,
+            };
+            rec.r.tokens += fail.tokens();
+            if at_once(&mut seat, &fail) {
+                full = true;
+                note_busy(&mut steps, x);
+                continue;
+            }
+            tried.insert(x.key.id);
+            st.failed(x, model, fail.kind, &fail.text(), api.kind(), permit.hand_over());
+            rec.r.status_code = Some(fail.status);
+            rec.r.result = fail.kind.code().into();
+            if fail.kind == Kind::BadRequest {
+                return pass_error(&st, api, x, &fail);
+            }
+            if fail.kind.is_platform_wide() {
+                bad_platforms.insert(x.platform.id);
+            }
+            let step = SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: fail.kind.code().into() };
+            steps.push(step.clone());
+            failures.push((step, fail.kind));
+        }
+        if !full {
+            break false;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break true;
+        }
+        queued = true;
+        // 没人让位也每秒看一眼：可能有别的 Key 恢复了
+        tokio::select! {
+            _ = freed => {}
+            _ = tokio::time::sleep_until(deadline.min(now + Duration::from_secs(1))) => {}
+            _ = stop.cancelled() => return error_reply(503, "大桥已停止"),
+        }
+    };
+    if too_late {
+        rec.r.result = "busy".into();
+        rec.r.status_code = Some(503);
+        let text = match &only {
+            Some(name) => format!("{name} 正在忙，排队太久还没轮到，请过一会儿再试。{}", stop::WHY),
+            None => "能用的 Key 都在忙，排队太久还没轮到，请过一会儿再试".to_string(),
         };
-        st.failed(x, model, fail.kind, &fail.text(), api.kind(), permit.hand_over());
-        rec.r.tokens += fail.tokens();
-        rec.r.status_code = Some(fail.status);
-        rec.r.result = fail.kind.code().into();
-        if fail.kind == Kind::BadRequest {
-            return pass_error(&st, api, x, &fail);
-        }
-        if fail.kind.is_platform_wide() {
-            bad_platforms.insert(x.platform.id);
-        }
-        let step = SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: fail.kind.code().into() };
-        steps.push(step.clone());
-        failures.push((step, fail.kind));
+        let mut r = error_reply(503, &text);
+        r.headers_mut().insert("retry-after", HeaderValue::from(5));
+        return r;
     }
     if failures.is_empty() {
         rec.r.result = "unavailable".into();
@@ -380,6 +433,27 @@ pub async fn handle(st: Arc<ProxyState>, stop: CancellationToken, api: Api, head
         r.headers_mut().insert("retry-after", HeaderValue::from(s));
     }
     r
+}
+
+/// 是不是因为同一把 Key 同时进行的请求太多才被拒绝。是的话不怪这把 Key，等一等就好。
+fn at_once(seat: &mut Seat, f: &Fail) -> bool {
+    matches!(f.kind, Kind::RateLimit { .. }) && seat.refused(failure::maybe_at_once(f.kind, &f.text()))
+}
+
+fn is_busy(s: &SwitchStep, x: &Candidate) -> bool {
+    s.reason == "busy" && s.platform == x.platform.name && s.key_label == x.key.label
+}
+
+fn note_busy(steps: &mut Vec<SwitchStep>, x: &Candidate) {
+    if !steps.iter().any(|s| is_busy(s, x)) {
+        steps.push(SwitchStep { platform: x.platform.name.clone(), key_label: x.key.label.clone(), reason: "busy".into() });
+    }
+}
+
+/// 按现在的用法和开关，还能用哪些 Key。
+fn allowed_now(st: &ProxyState) -> HashSet<i64> {
+    let list = st.pool.get().map_err(Into::into).and_then(|c| select::load(&c)).unwrap_or_default();
+    list.into_iter().map(|x| x.key.id).collect()
 }
 
 /// 可以用的 Key、大桥自己的 Key，以及单独用时选中的叫什么。
@@ -432,6 +506,7 @@ fn deliver(
     mut meter: Meter,
     hide_usage: bool,
     mut rec: Rec,
+    seat: Seat,
 ) -> Response {
     rec.r.status_code = Some(200);
     let claude_platform = x.platform.is_claude();
@@ -469,6 +544,7 @@ fn deliver(
         }
         .into();
         drop(rec); // 写入记录
+        drop(seat); // 说完了，让下一个用
     });
     ([("content-type", "text/event-stream"), ("cache-control", "no-cache")], body).into_response()
 }
@@ -573,10 +649,15 @@ pub async fn test_key(st: &ProxyState, key_id: i64) -> AppResult<&'static str> {
     let model = x.platform.model.clone();
     let mut body = json!({"model":model,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]});
     let started = now_ms();
-    let wait = std::time::Duration::from_secs(45);
+    let mut seat = st.lanes.squeeze_in(key_id);
+    let wait = Duration::from_secs(45);
     let r = tokio::time::timeout(wait, attempt(st, &x, outbound_headers(&HeaderMap::new(), &x, ""), &mut body, false))
         .await
         .unwrap_or_else(|_| Err(Fail::new(Kind::Timeout)));
+    // 别的请求正在用它，挤不进去：Key 没问题，不改它的状态
+    if r.as_ref().err().is_some_and(|f| at_once(&mut seat, f)) {
+        return Ok("rate_limit");
+    }
     // 用户主动测试：先清掉旧状态，再记这次的结果
     let kind = r.as_ref().err().map(|f| f.kind);
     if !kind.is_some_and(|k| k.is_platform_wide() || k == Kind::BadRequest) {

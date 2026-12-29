@@ -87,6 +87,15 @@ re!(
     r"模型.{0,40}(?:不存在|未找到|已下线|不可用|不支持)",
 );
 
+re!(AT_ONCE, r"concurren|simultaneous|parallel requests|in parallel|并发|同时");
+re!(PER_TIME, r"per[ _-]?(?:minute|hour|day|month)", r"\b[rt]p[mhd]\b", r"每(?:分钟|小时|天|日|月)", r"分钟内|小时内");
+
+/// 平台说“太多了”，有没有可能是同时太多。明说每分钟、每天的，或者要等很久的，不是。
+pub fn maybe_at_once(kind: Kind, text: &str) -> bool {
+    let Kind::RateLimit { retry_after_ms } = kind else { return false };
+    AT_ONCE.is_match(text) || !PER_TIME.is_match(text) && retry_after_ms.is_none_or(|m| m <= 10_000)
+}
+
 /// 从错误内容里挑出说明文字和代号。不看其他字段，免得被回显的聊天内容误导。
 fn describe(v: &Value) -> (Vec<String>, Vec<String>) {
     fn walk(v: &Value, depth: u8, text: &mut Vec<String>, codes: &mut Vec<String>) {
@@ -239,6 +248,24 @@ pub fn embedded_error(v: &Value) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_once_or_too_often() {
+        let limit = |ms| Kind::RateLimit { retry_after_ms: ms };
+        for (kind, text, want) in [
+            (limit(None), "您当前使用该API的并发数过高，请降低并发", true),
+            (limit(Some(60_000)), "Too many concurrent requests", true),
+            (limit(None), "Too Many Requests", true),
+            (limit(Some(2_000)), "Too Many Requests", true),
+            (limit(Some(35_000)), "Too Many Requests", false),
+            (limit(None), "Rate limit reached: requests per minute", false),
+            (limit(None), "TPM limit reached.", false),
+            (limit(None), "每分钟请求次数超过限制", false),
+            (Kind::Quota { retry_after_ms: None }, "并发", false),
+        ] {
+            assert_eq!(maybe_at_once(kind, text), want, "{text}");
+        }
+    }
     use serde_json::json;
 
     fn k(status: u16, body: Value) -> Kind {

@@ -159,7 +159,7 @@ pub async fn add(st: &ProxyState, id: i64, names: Vec<String>) -> AppResult<Vec<
     // 粘错了东西时，不能把 Key 当成模型名发出去
     let known: Vec<String> = keys::list_all(&*st.pool.get()?)?.into_iter().map(|k| k.api_key).collect();
     if names.iter().any(|n| crate::secret::redact(n, &known) != *n) {
-        return msg("这里面像是有 Key，没有发出去。这里只填模型名。");
+        return msg("这里面像是有 Key，没有发出去。这里只填模型名");
     }
     let Some(key) = key_for(st, id)? else { return msg("没有能用的 Key，先加一把或打开一把") };
     let (started, mut down) = (Instant::now(), false);

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
 import { reset } from "./lib/flow";
+import { dicts } from "./lib/i18n";
 import { useStore } from "./lib/store";
 import type { Outcome, Snapshot, Update } from "./lib/types";
 import { day, model, records, sample } from "./test/sample";
@@ -196,7 +197,7 @@ it("抽屉：平台名旁边和每把 Key 旁边都有“先用这个”，再�
 it("指定被自动取消时主页提示一次，点“知道了”就没了", async () => {
   data.pinLost = { name: "Groq 主号", reason: "expired" };
   await open();
-  expect(screen.getByText("“Groq 主号”过期了，已取消“先用”。")).toBeInTheDocument();
+  expect(screen.getByText("“Groq 主号”过期了，已取消“先用”")).toBeInTheDocument();
   data.pinLost = null;
   await click("知道了");
   await waitFor(() => expect(screen.queryByText(/已取消“先用”/)).toBeNull());
@@ -336,7 +337,7 @@ it("已经有的 Key 不重复测、不重复加", async () => {
 
 it("推算出来的有效期请用户确认，7 天和 30 天从今天算起", async () => {
   await paste(`${URL1}\n${K1}\n有效期10天`);
-  expect(await screen.findByText(/这是推算出来的，请确认一下日期/)).toBeInTheDocument();
+  expect(await screen.findByText(/这是推算出来的，请确认一下日期。还剩/)).toBeInTheDocument();
   await click("7 天");
   expect(screen.getByLabelText("有效期")).toHaveValue(day(Date.now(), 7));
   fireEvent.change(screen.getByLabelText("有效期"), { target: { value: "2099/2/3" } });
@@ -488,7 +489,7 @@ it("加 333 被拒绝：不进列表，默认不变，名字留在框里；测�
   const area = box.getByLabelText("把模型名粘贴进来，几个一起也行");
   fireEvent.change(area, { target: { value: "333 slow-1" } });
   fireEvent.click(box.getByRole("button", { name: "测试并添加" }));
-  expect(await box.findByText("平台上没有“333”，没有添加。请检查名字。")).toBeInTheDocument();
+  expect(await box.findByText("平台上没有“333”，没有添加。请检查名字")).toBeInTheDocument();
   expect(area).toHaveValue("333");
   expect(rows(box)).toEqual(["glm-4.5-flash", "glm-4.6", "slow-1"]);
   expect(box.getByText("未测试")).toBeInTheDocument();
@@ -510,7 +511,7 @@ it("默认模型被自动换掉时提示一次", async () => {
   data.platforms[0].modelNote = { gone: "333", now: "glm-4.6" };
   data.platforms[1].modelNote = { gone: "444", now: "" };
   await open();
-  expect(await screen.findByText("“智谱 GLM”上没有模型“333”，默认模型已自动换成 glm-4.6。")).toBeInTheDocument();
+  expect(await screen.findByText("“智谱 GLM”上没有模型“333”，默认模型已自动换成 glm-4.6")).toBeInTheDocument();
   expect(screen.getByText(/没有模型“444”，已经删掉，.*手动加一个模型/)).toBeInTheDocument();
   await act(() => emit("changed"));
   expect(screen.getAllByText(/没有模型“333”/)).toHaveLength(1);
@@ -544,7 +545,7 @@ it("连接页能复制三样；收到成功的请求后变绿", async () => {
   await open();
   await click("连接别的软件");
   expect(await screen.findByText("bb-4…c81f")).toBeInTheDocument();
-  expect(screen.getByText("还没收到别的软件的请求，收到后这里会变绿。")).toBeInTheDocument();
+  expect(screen.getByText("还没收到别的软件的请求，收到后这里会变绿")).toBeInTheDocument();
   for (const n of ["复制网址", "复制Key", "复制模型", "一次复制三样"]) await click(n);
   await waitFor(() => expect(sent("copy_connection").map((a) => a.what)).toEqual(["url", "key", "model", "all"]));
   data.today.requests = 1;
@@ -660,7 +661,7 @@ it("更新小窗写清版本、大小和内容；以后再说只关小窗，按�
   await open();
   await click("更新");
   const box = within(await screen.findByRole("dialog"));
-  for (const text of ["有新版本 0.2.0", "现在是 0.1.0，要下载 12 MB", "模型列表全部显示，点一下就换", "可以自己加模型", "你的 Key 和设置都会保留。"]) {
+  for (const text of ["有新版本 0.2.0", "现在是 0.1.0，要下载 12 MB", "模型列表全部显示，点一下就换", "可以自己加模型", "你的 Key 和设置都会保留"]) {
     expect(box.getByText(text)).toBeInTheDocument();
   }
   await click("以后再说");
@@ -687,7 +688,7 @@ it("下载有进度、能取消；失败写明原因；下好后由用户点才�
   expect(sent("cancel_update")).toHaveLength(1);
 
   await change({ phase: "failed", reason: "signature" });
-  expect(await screen.findByText("下载的文件没有通过安全检查，所以没有安装。")).toBeInTheDocument();
+  expect(await screen.findByText("下载的文件没有通过安全检查，所以没有安装")).toBeInTheDocument();
   await click("再试一次");
   expect(sent("download_update")).toHaveLength(2);
 
@@ -731,4 +732,9 @@ it("设置页检查更新：最新版、没连上写在旁边，有新版直接�
   tab("设置");
   await click("检查更新");
   expect(await screen.findByText("有新版本 0.2.0")).toBeInTheDocument();
+});
+
+it("界面文字每段最后不加句号", () => {
+  const ends = Object.values(dicts).flatMap((d) => Object.values(d)).filter((s) => /[^.][。.]$/.test(s));
+  expect(ends).toEqual([]);
 });

@@ -24,7 +24,7 @@ function explain(e: Validity, now: Date, t: T): string {
   const after = t("md", { m: next.getMonth() + 1, d: next.getDate() });
   const n = daysLeft(e, now);
   const text = e.time ? t("exTime", { d: day, t: e.time }) : n ? t("exLeft", { n, d: day, e: after }) : t("exToday", { e: after });
-  return e.estimated ? t("exGuess") + text : text;
+  return e.estimated ? t("exGuess", { rest: text }) : text;
 }
 
 /** 改有效期：填日期，或点“长期有效”“7 天”“30 天”。 */

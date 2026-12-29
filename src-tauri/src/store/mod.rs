@@ -138,7 +138,7 @@ fn upgrade(file: &Path, steps: &[&str]) -> AppResult<()> {
     if let Err(e) = migrate(&mut c, steps) {
         tracing::error!("数据升级没成功，放回备份：{e}");
         c.restore("main", &backup, None::<fn(rusqlite::backup::Progress)>)?;
-        return crate::error::msg("新版本没能升级你的数据，已经恢复成升级前的样子，Key 和设置都还在。请到官网重新下载安装。");
+        return crate::error::msg("新版本没能升级你的数据，已经恢复成升级前的样子，Key 和设置都还在。请到官网重新下载安装");
     }
     // 里面有 Key，用完就删，不多留一份
     std::fs::remove_file(&backup)?;

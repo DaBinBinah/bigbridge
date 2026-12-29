@@ -4,12 +4,11 @@ import { Card, SubPage } from "@/components/ui";
 import about from "@/config/about.json";
 import { api } from "@/lib/api";
 import type { TextKey } from "@/lib/i18n";
-import { run, useData, useLang, useT } from "@/lib/store";
+import { run, useData, useT } from "@/lib/store";
 
 export function About({ onClose }: { onClose: () => void }) {
   const t = useT();
   const { version } = useData();
-  const end = useLang() === "en" ? "." : "。";
   const row = "flex min-h-[49px] w-full items-center gap-3 border-t border-line px-4 text-left text-[13px] first:min-h-12 first:border-0";
   return (
     <SubPage title={t("aboutApp")} onClose={onClose}>
@@ -18,7 +17,7 @@ export function About({ onClose }: { onClose: () => void }) {
           <img src={logo} alt="" className="size-[72px]" />
           <div>
             <div className="text-xl font-semibold">大桥 BigBridge</div>
-            <div className="mt-[3px] text-[13px] text-sub">{t("slogan") + end}</div>
+            <div className="mt-[3px] text-[13px] text-sub">{t("slogan")}</div>
             <div className="mt-[3px] text-xs text-sub">{t("version", { v: version })}</div>
           </div>
         </div>

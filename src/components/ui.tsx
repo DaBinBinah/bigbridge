@@ -1,26 +1,29 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { clsx, type ClassValue } from "clsx";
+import { Check, ChevronDown, Clock } from "lucide-react";
 import { AlertDialog, Switch as RSwitch } from "radix-ui";
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { twMerge } from "tailwind-merge";
 import presets from "@/config/platforms.json";
+import type { ExpiryTone } from "@/lib/expiry";
 import type { Look, Tone } from "@/lib/status";
-import { useT } from "@/lib/store";
+import { run, useT } from "@/lib/store";
 
 export const cn = (...c: ClassValue[]) => twMerge(clsx(c));
 
 const button = cva(
-  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-btn whitespace-nowrap transition-colors disabled:opacity-45",
+  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-btn text-[13px] whitespace-nowrap transition-colors disabled:opacity-45",
   {
     variants: {
       look: {
-        main: "bg-main text-on-main hover:not-disabled:opacity-90",
-        plain: "border border-line bg-card hover:not-disabled:bg-hover",
-        text: "text-main hover:not-disabled:opacity-75",
-        quiet: "text-sub hover:not-disabled:bg-hover hover:not-disabled:text-text",
+        main: "border border-main bg-main text-white hover:not-disabled:opacity-90",
+        plain: "border border-edge bg-card hover:not-disabled:bg-hover",
+        field: "border border-edge bg-field hover:not-disabled:bg-hover",
+        text: "text-link hover:not-disabled:opacity-75",
+        quiet: "text-sub hover:not-disabled:text-text",
         bad: "bg-bad text-white hover:not-disabled:opacity-90",
       },
-      size: { md: "h-[30px] px-3", sm: "h-6 px-2 text-xs", icon: "size-7" },
+      size: { lg: "h-[34px] px-3.5", md: "h-8 px-3", sm: "h-[30px] px-3", tiny: "px-1 py-2 text-xs", icon: "size-7" },
     },
     defaultVariants: { look: "plain", size: "md" },
   },
@@ -28,6 +31,22 @@ const button = cva(
 
 export function Button({ look, size, className, ...p }: ComponentProps<"button"> & VariantProps<typeof button>) {
   return <button type="button" className={cn(button({ look, size }), className)} {...p} />;
+}
+
+/** 点了以后变成“已复制”，过一会儿变回来。 */
+export function CopyButton({ job, children, ...p }: { job: () => Promise<unknown> } & ComponentProps<typeof Button>) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const id = setTimeout(() => setDone(false), 1800);
+    return () => clearTimeout(id);
+  }, [done]);
+  return (
+    <Button {...p} onClick={async () => setDone(await run(job))}>
+      {done ? t("copied") : children}
+    </Button>
+  );
 }
 
 export function Switch({ className, ...p }: ComponentProps<typeof RSwitch.Root>) {
@@ -44,102 +63,152 @@ export function Switch({ className, ...p }: ComponentProps<typeof RSwitch.Root>)
   );
 }
 
-const field =
-  "w-full min-w-0 rounded-btn border border-line bg-card px-2.5 outline-none transition-colors focus:border-main disabled:opacity-60";
+const plainText = { spellCheck: false, autoComplete: "off", autoCapitalize: "off", autoCorrect: "off" } as const;
+const field = "w-full min-w-0 rounded-btn border border-edge bg-field px-2.5 text-[13px] outline-none transition-colors focus:border-main";
 
 export function Input({ className, ...p }: ComponentProps<"input">) {
-  return <input spellCheck={false} autoComplete="off" autoCapitalize="off" className={cn(field, "h-[30px]", className)} {...p} />;
+  return <input {...plainText} className={cn(field, "h-[30px]", className)} {...p} />;
 }
 
 export function Textarea({ className, ...p }: ComponentProps<"textarea">) {
-  return (
-    <textarea spellCheck={false} autoComplete="off" autoCapitalize="off" className={cn(field, "resize-none py-1.5 leading-5", className)} {...p} />
-  );
+  return <textarea {...plainText} className={cn(field, "block resize-none rounded-[10px] px-3 py-2.5 leading-normal", className)} {...p} />;
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+/** 系统自带的下拉选择，外面套上我们的样子。 */
+export function Select<V extends string>(p: { label: string; value: V; options: [V, string][]; onChange: (v: V) => void }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-baseline gap-2">
-        <span>{label}</span>
-        {hint && <span className="truncate text-xs text-sub">{hint}</span>}
-      </div>
-      {children}
-    </div>
+    <span className="relative flex shrink-0 items-center">
+      <select
+        aria-label={p.label}
+        value={p.value}
+        onChange={(e) => p.onChange(e.target.value as V)}
+        className="h-8 appearance-none rounded-btn border border-edge bg-field pr-[31px] pl-2.5 text-[13px] outline-none"
+      >
+        {p.options.map(([v, text]) => (
+          <option key={v} value={v}>
+            {text}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={13} className="pointer-events-none absolute right-2.5 text-icon" />
+    </span>
   );
 }
 
 /** 两三个选项里选一个。 */
 export function Segmented<V extends string>(p: {
   value: V;
-  options: { value: V; label: string; title?: string }[];
+  options: [V, string][];
   onChange: (v: V) => void;
   label: string;
-  /** tabs：顶部标签；pill：主页底部；small：设置里 */
-  look: "tabs" | "pill" | "small";
+  /** 每一项的大小 */
+  item?: string;
 }) {
-  const box = {
-    tabs: "h-[30px] w-[216px] rounded-[9px] bg-track p-0.5",
-    pill: "h-7 w-[200px] rounded-full border border-line bg-card p-px",
-    small: "h-[30px] rounded-[9px] bg-track p-0.5",
-  }[p.look];
-  const item = {
-    tabs: "rounded-[7px] text-sub data-[on=true]:bg-seg data-[on=true]:text-text data-[on=true]:ring-1 data-[on=true]:ring-black/5",
-    pill: "rounded-full text-xs text-sub data-[on=true]:bg-main-soft data-[on=true]:text-main",
-    small: "rounded-[7px] px-3 text-sub data-[on=true]:bg-seg data-[on=true]:text-text data-[on=true]:ring-1 data-[on=true]:ring-black/5",
-  }[p.look];
   return (
-    <div role="radiogroup" aria-label={p.label} className={cn("flex shrink-0", box)}>
-      {p.options.map((o) => (
+    <div role="radiogroup" aria-label={p.label} className="flex shrink-0 rounded-[9px] bg-track p-0.5">
+      {p.options.map(([v, text]) => (
         <button
-          key={o.value}
+          key={v}
           type="button"
           role="radio"
-          aria-checked={p.value === o.value}
-          data-on={p.value === o.value}
-          title={o.title}
-          onClick={() => p.onChange(o.value)}
-          className={cn("h-full flex-1 whitespace-nowrap transition-colors", item)}
+          aria-checked={p.value === v}
+          onClick={() => p.onChange(v)}
+          className={cn(
+            "h-[26px] rounded-[7px] px-3.5 text-xs whitespace-nowrap",
+            p.value === v ? "bg-seg text-text shadow-[0_1px_2px_rgba(0,0,0,.12)]" : "text-sub hover:text-text",
+            p.item,
+          )}
         >
-          {o.label}
+          {text}
         </button>
       ))}
     </div>
   );
 }
 
-const toneColor: Record<Tone, string> = { ok: "bg-ok", rest: "bg-rest", bad: "bg-bad", off: "bg-[#A1A1A8]" };
+const toneColor: Record<Tone, string> = { ok: "bg-ok", rest: "bg-rest", bad: "bg-bad", off: "bg-[#a1a1a6]" };
 
 export function Dot({ tone, className }: { tone: Tone; className?: string }) {
-  return <span className={cn("size-2 shrink-0 rounded-full", toneColor[tone], className)} />;
+  return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", toneColor[tone], className)} />;
 }
 
 /** 颜色旁边一定有文字。 */
 export function Status({ look, className }: { look: Look; className?: string }) {
   return (
-    <span className={cn("flex min-w-0 items-center gap-2 text-sub", className)}>
+    <span className={cn("flex min-w-0 items-center gap-2 text-[13px]", className)}>
       <Dot tone={look.tone} />
       <span className="truncate tabular-nums">{look.text}</span>
     </span>
   );
 }
 
+const expiryColor: Record<ExpiryTone, string> = { normal: "text-sub", soon: "text-warn", expired: "text-err" };
+
+/** 有效期文字：快到期橙色加时钟，过期红色。 */
+export function ExpiryText({ view, className }: { view: { text: string; tone: ExpiryTone }; className?: string }) {
+  return (
+    <span className={cn("flex min-w-0 items-center gap-[5px] text-xs tabular-nums", expiryColor[view.tone], className)}>
+      {view.tone !== "normal" && <Clock size={13} strokeWidth={1.8} className="shrink-0" />}
+      <span className="truncate">{view.text}</span>
+    </span>
+  );
+}
+
+/** 绿色对勾加文字。 */
+export function Found({ children }: { children: ReactNode }) {
+  return (
+    <span className="flex shrink-0 items-center gap-[5px] text-xs text-sub">
+      <Check size={14} strokeWidth={2.4} className="text-ok" />
+      {children}
+    </span>
+  );
+}
+
 /** 平台图标：彩色方块加首字。 */
-export function Tile({ preset, name, size = 34 }: { preset: string; name: string; size?: number }) {
+export function Tile({ preset, name, size = 34 }: { preset: string; name: string; size?: 24 | 34 }) {
   const p = presets.find((x) => x.id === preset);
   return (
     <span
       aria-hidden
-      className="flex shrink-0 items-center justify-center rounded-[9px] text-white dark:data-[dark=true]:ring-1 dark:data-[dark=true]:ring-white/20"
-      data-dark={p?.color === "#1C1C1E"}
-      style={{ width: size, height: size, background: p?.color ?? "#64748B", fontSize: size * 0.47 }}
+      className={cn("flex shrink-0 items-center justify-center text-white", size === 34 ? "size-[34px] rounded-[9px] text-base" : "size-6 rounded-md text-[11px]")}
+      style={{ background: p?.color ?? "#475569" }}
     >
       {p?.mark ?? (Array.from(name.trim())[0] ?? "?").toUpperCase()}
     </span>
   );
 }
 
-export const overlay = "fixed inset-0 z-40 bg-black/25 dark:bg-black/45";
+export function Card({ className, ...p }: ComponentProps<"section">) {
+  return <section className={cn("shrink-0 overflow-hidden rounded-card border border-edge bg-card", className)} {...p} />;
+}
+
+/** 卡片里的一行：左边小标签，中间内容，右边操作。 */
+export function Line({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <div className={cn("flex min-h-12 items-center gap-3 border-b border-line px-4 last:border-0", className)}>
+      <span className="w-[52px] shrink-0 text-[13px] text-sub">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+/** 从主页面点进去的那一层页面：标题和“关闭”。 */
+export function SubPage({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const t = useT();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-4">
+      <div className="flex h-10 shrink-0 items-center">
+        <h2 className="flex-1 truncate text-base font-semibold">{title}</h2>
+        <button type="button" className="py-2 pl-2 text-[13px] text-sub hover:text-text" onClick={onClose}>
+          {t("close")}
+        </button>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export const overlay = "fixed inset-0 z-40 bg-[rgba(20,22,28,.28)] dark:bg-black/50";
 
 /** 删除、清空这类找不回来的操作，先问一句。 */
 export function Confirm(p: { title: string; text: string; action: string; onYes: () => void; children: ReactNode }) {
@@ -149,10 +218,10 @@ export function Confirm(p: { title: string; text: string; action: string; onYes:
       <AlertDialog.Trigger asChild>{p.children}</AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className={cn(overlay, "z-50")} />
-        <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 flex w-[320px] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-card border border-line bg-card p-5 outline-none">
-          <AlertDialog.Title className="font-medium break-words">{p.title}</AlertDialog.Title>
-          <AlertDialog.Description className="text-sub">{p.text}</AlertDialog.Description>
-          <div className="mt-2 flex justify-end gap-2">
+        <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 flex w-[320px] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-card border border-edge bg-card p-5 outline-none">
+          <AlertDialog.Title className="font-semibold break-words">{p.title}</AlertDialog.Title>
+          <AlertDialog.Description className="text-[13px] text-sub">{p.text}</AlertDialog.Description>
+          <div className="mt-2 flex justify-end gap-2.5">
             <AlertDialog.Cancel asChild>
               <Button>{t("cancel")}</Button>
             </AlertDialog.Cancel>

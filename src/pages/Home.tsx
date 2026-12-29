@@ -3,107 +3,63 @@ import { DragDropProvider } from "@dnd-kit/react";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { ChevronRight, GripVertical, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import logo from "@/assets/logo.svg";
-import { AddPlatform } from "@/components/AddPlatform";
 import { PlatformDrawer } from "@/components/PlatformDrawer";
-import { Button, cn, Segmented, Status, Switch, Tile } from "@/components/ui";
+import { Button, Card, cn, Dot, ExpiryText, Status, Switch, Tile } from "@/components/ui";
 import { api } from "@/lib/api";
-import { host, platformLook } from "@/lib/status";
-import { run, useData, useNow, useT } from "@/lib/store";
-import type { Platform } from "@/lib/types";
+import { host, platformExpiry, platformLook, type Tone } from "@/lib/status";
+import { run, useData, useLang, useNow, useT } from "@/lib/store";
+import type { Page, Platform } from "@/lib/types";
 
-export function Home({ goSettings }: { goSettings: () => void }) {
+export function Home({ go, openPort }: { go: (p: Page) => void; openPort: () => void }) {
   const t = useT();
   const d = useData();
-  const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const opened = d.platforms.find((p) => p.id === openId);
   const now = useNow(d.platforms.some((p) => p.restUntil || p.keys.some((k) => k.cooldownUntil)));
-
   return (
-    <>
-      {d.platforms.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-4 pb-14">
-          <img src={logo} alt="" className="size-20" />
-          <p className="text-lg">{t("emptyTitle")}</p>
-          <Button look="main" onClick={() => setAdding(true)}>
-            {t("addPlatform")}
-          </Button>
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col px-5">
-          <AddressCard goSettings={goSettings} />
-          {/* 平台少时卡片跟着变短，多了在卡片里滚动 */}
-          <div className="mt-3.5 min-h-0 flex-1">
-            <List platforms={d.platforms} now={now} onOpen={setOpenId} />
-          </div>
-          <div className="flex h-14 shrink-0 items-center justify-between pl-1.5">
-            <button type="button" className="-ml-0.5 flex items-center gap-1 text-main hover:opacity-75" onClick={() => setAdding(true)}>
-              <Plus size={15} strokeWidth={1.8} />
-              {t("addPlatform")}
-            </button>
-            <Segmented
-              look="pill"
-              label={`${t("rotate")} / ${t("drain")}`}
-              value={d.settings.strategy}
-              onChange={(strategy) => run(() => api.saveSettings({ strategy }))}
-              options={[
-                { value: "rotate", label: t("rotate"), title: t("rotateHint") },
-                { value: "drain", label: t("drain"), title: t("drainHint") },
-              ]}
-            />
-          </div>
-          <p className="flex h-[42px] shrink-0 items-start pt-1 pl-1.5 text-xs text-sub tabular-nums">
-            {t("today", { a: d.today.requests, b: d.today.switches })}
-          </p>
-        </div>
-      )}
-      {adding && (
-        <AddPlatform
-          onClose={() => setAdding(false)}
-          onOpen={(id) => {
-            setAdding(false);
-            setOpenId(id);
-          }}
-        />
-      )}
+    <div className="flex min-h-0 flex-1 flex-col px-5 pb-4">
+      <Now go={go} openPort={openPort} />
+      {/* 平台少时卡片跟着变短，多了在卡片里滚动 */}
+      <div className="mt-3 flex min-h-0 flex-col">
+        <List platforms={d.platforms} now={now} onOpen={setOpenId} />
+      </div>
+      <div className="flex h-[52px] shrink-0 items-center justify-between">
+        <button type="button" className="flex items-center gap-1.5 text-link hover:opacity-80" onClick={() => go("add")}>
+          <Plus size={15} strokeWidth={1.8} />
+          {t("addPlatform")}
+        </button>
+        <span className="text-xs text-sub tabular-nums">{t("today", { a: d.today.requests, b: d.today.switches })}</span>
+      </div>
       {opened && <PlatformDrawer p={opened} now={now} onClose={() => setOpenId(null)} />}
-    </>
+    </div>
   );
 }
 
-function AddressCard({ goSettings }: { goSettings: () => void }) {
+/** 最上面的状态卡：正在用哪把。出问题时说清楚，按钮就是解决办法。 */
+function Now({ go, openPort }: { go: (p: Page) => void; openPort: () => void }) {
   const t = useT();
-  const { address, current, status } = useData();
-  const cell = "flex min-w-0 flex-col justify-center";
+  const { status, current } = useData();
+  let look: [Tone, string, string];
+  let button: [string, () => void] = [t("connectApps"), () => go("connect")];
   if (status.error) {
-    return (
-      <div className="flex h-[58px] shrink-0 items-center gap-3 rounded-card border border-line bg-card pr-4 pl-[18px]">
-        <p className="line-clamp-2 flex-1 text-bad">{status.error}</p>
-        <Button look="main" onClick={goSettings}>
-          {t("goSettings")}
-        </Button>
-      </div>
-    );
-  }
+    look = ["bad", t("errorTitle"), status.error];
+    button = [t("goSettings"), openPort];
+  } else if (!status.running) {
+    look = ["off", t("pausedTitle"), t("pausedSub")];
+    button = [t("start"), () => void run(api.start)];
+  } else if (current) look = ["ok", t("usingNow", { name: `${current.platform} · ${current.keyLabel}` }), t("usingSub")];
+  else look = ["rest", t("noneTitle"), t("noneSub")];
   return (
-    <div className="flex h-[58px] shrink-0 items-stretch rounded-card border border-line bg-card pr-4 pl-[17px]">
-      <div className={cn(cell, "w-[272px]")}>
-        <span className="text-xs text-sub">{t("address")}</span>
-        <span className="mt-0.5 truncate select-text">{address}</span>
+    <Card className="flex items-center gap-3 px-4 py-3">
+      <Dot tone={look[0]} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate">{look[1]}</div>
+        <div className="mt-0.5 text-xs text-sub">{look[2]}</div>
       </div>
-      <div className={cn(cell, "w-[90px]")}>
-        <span className="text-xs text-sub">{t("modelName")}</span>
-        <span className="mt-0.5 select-text">auto</span>
-      </div>
-      <div className={cn(cell, "flex-1 pr-3")}>
-        <span className="text-xs text-sub">{t("using")}</span>
-        <span className="mt-0.5 truncate">{current ? `${current.platform} · ${current.keyLabel}` : t("noneUsable")}</span>
-      </div>
-      <Button look="main" className="self-center px-[9px]" onClick={() => run(api.copyAddress, t("copied"))}>
-        {t("copyAddress")}
+      <Button look="main" size="lg" onClick={button[1]}>
+        {button[0]}
       </Button>
-    </div>
+    </Card>
   );
 }
 
@@ -124,7 +80,7 @@ function List({ platforms, now, onOpen }: { platforms: Platform[]; now: number; 
         void run(() => api.reorder(next)).then((ok) => ok || setOrder(order));
       }}
     >
-      <ul className="max-h-full overflow-y-auto rounded-card border border-line bg-card">
+      <ul className="min-h-0 overflow-y-auto rounded-card border border-edge bg-card">
         {order.map((id, i) => {
           const p = platforms.find((x) => x.id === id);
           return p && <Row key={id} p={p} index={i} now={now} onOpen={() => onOpen(id)} />;
@@ -136,16 +92,15 @@ function List({ platforms, now, onOpen }: { platforms: Platform[]; now: number; 
 
 function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: number; onOpen: () => void }) {
   const t = useT();
+  const lang = useLang();
   const { ref, handleRef, isDragging } = useSortable({ id: p.id, index });
   const warn = !p.model ? t("noModel") : p.lastError === "model_missing" ? t("checkModel") : "";
+  const expiry = platformExpiry(p, now, t, lang);
   return (
     <li
       ref={ref}
       onClick={onOpen}
-      className={cn(
-        "flex h-[70px] items-center border-b border-line bg-card pr-[9px] transition-colors last:border-0 hover:bg-hover",
-        isDragging && "bg-hover opacity-90",
-      )}
+      className={cn("flex h-[66px] items-center gap-3 border-b border-line bg-card pr-3.5 transition-colors last:border-0 hover:bg-hover", isDragging && "bg-hover opacity-90")}
     >
       <button
         ref={handleRef}
@@ -153,21 +108,24 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
         aria-label={t("dragHint")}
         title={t("dragHint")}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-[31px] shrink-0 cursor-grab items-center justify-center text-sub/45"
+        className="-mr-3 flex h-full w-8 shrink-0 cursor-grab items-center justify-center text-icon"
       >
-        <GripVertical size={16} />
+        <GripVertical size={14} />
       </button>
       <Tile preset={p.preset} name={p.name} />
-      <span className="ml-3.5 w-[320px] shrink pr-3">
+      <span className="min-w-0 flex-1">
         <span className="block truncate">{p.name}</span>
         {/* 域名太长时只截域名，几把 Key 和提醒一直看得到 */}
         <span className="mt-0.5 flex text-xs whitespace-pre text-sub" title={host(p.apiUrl)}>
           <span className="truncate">{host(p.apiUrl)}</span>
           <span className="shrink-0"> · {t("keyCount", { n: p.keys.length })}</span>
-          {warn && <span className="shrink-0 text-[#B45309] dark:text-rest"> · {warn}</span>}
+          {warn && <span className="shrink-0 text-warn"> · {warn}</span>}
         </span>
       </span>
-      <Status look={platformLook(p, now, t)} className="flex-1 shrink-0 basis-[180px] pl-2" />
+      <span className="w-[216px] shrink-0">
+        <Status look={platformLook(p, now, t)} />
+        {expiry && <ExpiryText view={expiry} className="mt-[3px] ml-4" />}
+      </span>
       <span className="flex items-center" onClick={(e) => e.stopPropagation()}>
         <Switch
           aria-label={t("togglePlatform", { name: p.name })}
@@ -175,8 +133,8 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
           onCheckedChange={(enabled) => run(() => api.updatePlatform(p.id, { enabled }))}
         />
       </span>
-      <button type="button" aria-label={t("openPlatform", { name: p.name })} className="ml-2 text-sub/70">
-        <ChevronRight size={18} />
+      <button type="button" aria-label={t("openPlatform", { name: p.name })} className="px-0.5 py-2 text-icon">
+        <ChevronRight size={15} strokeWidth={1.8} />
       </button>
     </li>
   );

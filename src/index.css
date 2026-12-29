@@ -5,55 +5,70 @@
 :root {
   --bg: #f3f4f6;
   --card: #ffffff;
+  --edge: #e1e3e8;
   --line: #ecedf0;
+  --field: #f6f7f9;
   --text: #1c1c1e;
-  --sub: #6b6b70;
+  --sub: #66666c;
+  --icon: #8e8e94;
   --main: #1557e0;
+  --link: #1557e0;
   --main-soft: #e8effd;
-  --on-main: #ffffff;
-  --track: #e6e7ea;
+  --warn: #9a4b00;
+  --err: #c81e1e;
+  --track: #e6e8ec;
+  --seg: #ffffff;
   --knob-on: #1c1c1e;
   --knob: #ffffff;
-  --knob-off: #d4d5d9;
-  --seg: #ffffff;
-  --hover: #f7f8f9;
+  --knob-off: #c9cbd1;
+  --hover: #f9fafb;
 }
 .dark {
   --bg: #1b1c1f;
   --card: #26272b;
+  --edge: #3a3b41;
   --line: #36373c;
+  --field: #1f2023;
   --text: #f2f2f4;
-  --sub: #a0a0a6;
-  --main: #5b8cff;
+  --sub: #a6a6ad;
+  --icon: #8e8e94;
+  --main: #2f6beb;
+  --link: #8db0ff;
   --main-soft: #2c3a5c;
-  --on-main: #10131a;
-  --track: #303136;
+  --warn: #ffc061;
+  --err: #ff8a8a;
+  --track: #2a2b30;
+  --seg: #43454c;
   --knob-on: #f2f2f4;
-  --knob: #26272b;
-  --knob-off: #4a4b51;
-  --seg: #484950;
-  --hover: #2c2d32;
+  --knob: #1c1c1e;
+  --knob-off: #55575f;
+  --hover: #2b2c31;
   color-scheme: dark;
 }
 
 @theme inline {
   --color-bg: var(--bg);
   --color-card: var(--card);
+  --color-edge: var(--edge);
   --color-line: var(--line);
+  --color-field: var(--field);
   --color-text: var(--text);
   --color-sub: var(--sub);
+  --color-icon: var(--icon);
   --color-main: var(--main);
+  --color-link: var(--link);
   --color-main-soft: var(--main-soft);
-  --color-on-main: var(--on-main);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
   --color-track: var(--track);
   --color-seg: var(--seg);
   --color-hover: var(--hover);
   --color-ok: #16a34a;
   --color-rest: #f59e0b;
   --color-bad: #dc2626;
-  --color-deck: #ffb020;
   --radius-card: 14px;
   --radius-btn: 8px;
+  --font-mono: ui-monospace, Menlo, Consolas, monospace;
 }
 
 @layer base {
@@ -65,11 +80,15 @@
   body {
     background: var(--bg);
     color: var(--text);
-    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
     cursor: default;
     overflow: hidden;
+  }
+  /* 托盘小窗四角是圆的，窗口本身透明 */
+  html.tray body {
+    background: transparent;
   }
   input,
   textarea {

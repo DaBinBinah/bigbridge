@@ -1,18 +1,22 @@
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import logo from "@/assets/logo.svg";
 import { cn, Dot, Segmented } from "@/components/ui";
 import { api } from "@/lib/api";
 import { run, useData, useLive, useStore, useT } from "@/lib/store";
+import type { Page } from "@/lib/types";
+import { About } from "@/pages/About";
+import { Add } from "@/pages/Add";
+import { Connect } from "@/pages/Connect";
 import { Home } from "@/pages/Home";
 import { Records } from "@/pages/Records";
 import { SettingsPage } from "@/pages/Settings";
-
-type Tab = "home" | "records" | "settings";
+import { Tray } from "@/pages/Tray";
 
 const isMac = navigator.userAgent.includes("Mac");
 
-export default function App() {
+export default function App({ tray = false }: { tray?: boolean }) {
   useLive();
   const t = useT();
   const { data, error } = useStore();
@@ -30,13 +34,13 @@ export default function App() {
 
   return (
     <>
-      {data ? <Shell /> : error && <p className="p-10 text-bad select-text">{t("loadFailed", { e: error })}</p>}
+      {data ? tray ? <Tray /> : <Shell /> : error && <p className="p-10 text-err select-text">{t("loadFailed", { e: error })}</p>}
       <Toaster
         theme={dark ? "dark" : "light"}
         position="bottom-center"
         offset={14}
         duration={2600}
-        toastOptions={{ style: { background: "var(--card)", color: "var(--text)", borderColor: "var(--line)", width: "auto", maxWidth: 440 } }}
+        toastOptions={{ style: { background: "var(--card)", color: "var(--text)", borderColor: "var(--edge)", width: "auto", maxWidth: 440 } }}
       />
     </>
   );
@@ -55,32 +59,44 @@ function useDark(theme: string): boolean {
   return dark;
 }
 
+type Tab = "home" | "records" | "settings";
+const tabOf: Record<Page, Tab> = { home: "home", add: "home", connect: "home", records: "records", settings: "settings", about: "settings" };
+
 function Shell() {
   const t = useT();
-  const { status } = useData();
-  const [tab, setTab] = useState<Tab>("home");
+  const { status, platforms } = useData();
+  const [page, setPage] = useState<Page>("home");
+  const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 托盘小窗和 Mac 菜单可以直接翻到某一页
+  useEffect(() => {
+    const off = listen<Page>("go", (e) => e.payload in tabOf && setPage(e.payload));
+    return () => void off.then((f) => f());
+  }, []);
   const toggle = async () => {
     setBusy(true);
     await run(status.running ? api.stop : api.start);
     setBusy(false);
   };
+  const home = () => setPage("home");
+  const first = !platforms.length;
+  const adding = page === "add" || (page === "home" && first);
   return (
     <div className="flex h-full flex-col">
       {/* 顶部栏空白处可以拖动窗口 */}
-      <header data-tauri-drag-region className={cn("relative flex h-[58px] shrink-0 items-center pb-1", isMac ? "pl-20" : "pl-5")}>
-        <img src={logo} alt="" className="pointer-events-none size-6" />
-        <h1 className="pointer-events-none ml-[7px] text-[15px]">{t("appName")}</h1>
+      <header data-tauri-drag-region className={cn("relative flex h-[54px] shrink-0 items-center", isMac ? "pl-[86px]" : "pl-5")}>
+        <img src={logo} alt="" className="pointer-events-none size-[26px]" />
+        <h1 className="pointer-events-none ml-2 text-[15px] font-semibold">{t("appName")}</h1>
         <div className="absolute top-3 left-1/2 -translate-x-1/2">
-          <Segmented
-            look="tabs"
+          <Segmented<Tab>
+            item="min-w-[66px] px-2 text-[13px]"
             label={t("appName")}
-            value={tab}
-            onChange={setTab}
+            value={tabOf[page]}
+            onChange={setPage}
             options={[
-              { value: "home", label: t("tabHome") },
-              { value: "records", label: t("tabRecords") },
-              { value: "settings", label: t("tabSettings") },
+              ["home", t("tabHome")],
+              ["records", t("tabRecords")],
+              ["settings", t("tabSettings")],
             ]}
           />
         </div>
@@ -89,15 +105,26 @@ function Shell() {
           disabled={busy}
           onClick={toggle}
           title={t(status.running ? "clickPause" : "clickStart")}
-          className="absolute top-3 right-11 flex h-[30px] items-center gap-1.5 rounded-btn px-2 text-xs text-sub hover:text-text"
+          className="absolute top-3 right-5 flex h-[30px] items-center gap-[7px] text-xs text-sub hover:text-text"
         >
-          {t(status.running ? "running" : status.error ? "notStarted" : "paused")}
           <Dot tone={status.running ? "ok" : status.error ? "bad" : "off"} />
+          {t(status.running ? "running" : status.error ? "notStarted" : "paused")}
         </button>
       </header>
-      {tab === "home" && <Home goSettings={() => setTab("settings")} />}
-      {tab === "records" && <Records />}
-      {tab === "settings" && <SettingsPage />}
+      {adding && <Add first={first} onClose={home} onSaved={(isFirst) => setPage(isFirst ? "connect" : "home")} />}
+      {page === "home" && !first && (
+        <Home
+          go={setPage}
+          openPort={() => {
+            setAdvanced(true);
+            setPage("settings");
+          }}
+        />
+      )}
+      {page === "connect" && <Connect onClose={home} onRecords={() => setPage("records")} />}
+      {page === "records" && <Records />}
+      {page === "settings" && <SettingsPage advanced={advanced} setAdvanced={setAdvanced} onAbout={() => setPage("about")} />}
+      {page === "about" && <About onClose={() => setPage("settings")} />}
     </div>
   );
 }

@@ -1,20 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NewPlatform, Platform, RequestRecord, Settings, Snapshot } from "./types";
+import type { NewKey, Outcome, Page, Platform, RequestRecord, SaveItem, Settings, Snapshot } from "./types";
 
-type PlatformPatch = Partial<Pick<Platform, "name" | "apiUrl" | "enabled" | "model" | "models">>;
+type PlatformPatch = Partial<Pick<Platform, "enabled" | "model">>;
+export type Copy = "url" | "key" | "model" | "all";
 
 /** 调用后端。出错时抛出的就是可以直接给用户看的一句话。 */
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
-  addPlatform: (input: NewPlatform) => invoke<number>("add_platform", { input }),
+  savePlatforms: (items: SaveItem[]) => invoke<{ added: number; duplicate: number }>("save_platforms", { items }),
+  probe: (input: { apiUrl: string; key: string; format: string; models: string[] }) => invoke<Outcome>("probe_platform", { input }),
+  findKnown: (keys: string[]) => invoke<(string | null)[]>("find_known", { keys }),
+  readClipboard: () => invoke<string>("read_clipboard"),
   updatePlatform: (id: number, patch: PlatformPatch) => invoke<void>("update_platform", { id, patch }),
   deletePlatform: (id: number) => invoke<void>("delete_platform", { id }),
   reorder: (ids: number[]) => invoke<void>("reorder_platforms", { ids }),
-  fetchModels: (from: { platformId: number } | { apiUrl: string; format: string; key: string }) =>
-    invoke<string[]>("fetch_models", from),
-  addKeys: (platformId: number, text: string) => invoke<[number, number]>("add_keys", { platformId, text }),
+  fetchModels: (platformId: number) => invoke<string[]>("fetch_models", { platformId }),
+  addKeys: (platformId: number, keys: NewKey[]) => invoke<[number, number]>("add_keys", { platformId, keys }),
   updateKey: (id: number, patch: { label?: string; enabled?: boolean }) => invoke<void>("update_key", { id, ...patch }),
-  replaceKey: (id: number, key: string) => invoke<void>("replace_key", { id, key }),
+  replaceKey: (id: number, key: NewKey) => invoke<void>("replace_key", { id, key }),
+  setExpiry: (id: number, expiry: string) => invoke<string | null>("set_key_expiry", { id, expiry }),
   deleteKey: (id: number) => invoke<void>("delete_key", { id }),
   testKey: (id: number) => invoke<string>("test_key", { id }),
   start: () => invoke<void>("start_server"),
@@ -22,10 +26,14 @@ export const api = {
   saveSettings: (patch: Partial<Settings>) => invoke<void>("save_settings", { patch }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
-  copyAddress: () => invoke<void>("copy_address"),
-  copyLocalKey: () => invoke<void>("copy_local_key"),
+  copy: (what: Copy) => invoke<void>("copy_connection", { what }),
   newLocalKey: () => invoke<void>("regenerate_local_key"),
   records: () => invoke<RequestRecord[]>("list_records"),
   clearRecords: () => invoke<void>("clear_records"),
+  copyImage: (pixels: Uint8Array) => invoke<void>("copy_image", pixels),
+  saveImage: (png: Uint8Array) => invoke<boolean>("save_image", png),
+  openLink: (id: string) => invoke<void>("open_link", { id }),
+  go: (page: Page) => invoke<void>("go", { page }),
+  quit: () => invoke<void>("quit_app"),
   windowReady: () => invoke<void>("window_ready"),
 };

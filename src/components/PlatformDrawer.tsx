@@ -3,14 +3,18 @@ import { Dialog } from "radix-ui";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { expiryView, fromText, saveText, type Validity } from "@/lib/expiry";
+import { pickKeys } from "@/lib/flow";
 import { reasonText } from "@/lib/i18n";
-import { keyLook } from "@/lib/status";
-import { run, useT } from "@/lib/store";
+import { parsePaste } from "@/lib/parse";
+import { host, howLong, keyExpired, keyLook, restLeft } from "@/lib/status";
+import { run, useData, useLang, useT } from "@/lib/store";
 import type { KeyView, Platform } from "@/lib/types";
+import { ExpiryEditor } from "./ExpiryEditor";
 import { ModelPicker } from "./ModelPicker";
-import { Button, Confirm, Field, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
+import { Button, Card, cn, Confirm, ExpiryText, Input, overlay, Status, Switch, Textarea, Tile } from "./ui";
 
-/** 右侧抽屉：一个平台的 Key、默认模型和地址。 */
+/** 右侧抽屉：一个平台的 Key 和默认模型。 */
 export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; onClose: () => void }) {
   const t = useT();
   return (
@@ -20,46 +24,65 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
         <Dialog.Content
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="fixed inset-y-0 right-0 z-40 flex w-[388px] flex-col border-l border-line bg-card outline-none"
+          className="fixed inset-y-0 right-0 z-40 flex w-[424px] flex-col gap-3.5 overflow-y-auto bg-bg px-[18px] py-4 shadow-[-8px_0_24px_rgba(0,0,0,.14)] outline-none"
         >
-          <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line pr-3 pl-4">
-            <Tile preset={p.preset} name={p.name} size={28} />
-            <Dialog.Title className="flex-1 truncate font-medium">{p.name}</Dialog.Title>
-            <Dialog.Close asChild>
-              <Button look="quiet" size="icon" aria-label={t("close")}>
-                <X size={16} />
-              </Button>
+          <header className="flex shrink-0 items-center gap-3">
+            <Tile preset={p.preset} name={p.name} />
+            <div className="min-w-0 flex-1">
+              <Dialog.Title className="truncate text-[15px] font-semibold">{p.name}</Dialog.Title>
+              <div className="truncate text-xs text-sub">{host(p.apiUrl)}</div>
+            </div>
+            <Switch aria-label={t("togglePlatform", { name: p.name })} checked={p.enabled} onCheckedChange={(enabled) => run(() => api.updatePlatform(p.id, { enabled }))} />
+            <Dialog.Close aria-label={t("close")} className="py-2 pl-1.5 text-sub hover:text-text">
+              <X size={17} strokeWidth={1.8} />
             </Dialog.Close>
           </header>
-          <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
-            <Field label={t("keyList")}>
-              {p.keys.length ? (
-                <ul className="rounded-[10px] border border-line">
+
+          <div className="flex shrink-0 flex-col gap-1.5">
+            <h3 className="text-xs text-sub">{t("keysOf", { n: p.keys.length })}</h3>
+            {p.keys.length ? (
+              <Card>
+                <ul>
                   {p.keys.map((k) => (
                     <KeyRow key={k.id} k={k} now={now} />
                   ))}
                 </ul>
-              ) : (
-                <p className="text-sub">{t("noKeys")}</p>
-              )}
-            </Field>
-            <AddKeys id={p.id} />
-            <Model key={`m${p.model}`} p={p} />
-            <Address key={p.apiUrl} p={p} />
-            <Confirm
-              title={t("delPlatformTitle", { name: p.name })}
-              text={t("delPlatformText", { n: p.keys.length })}
-              action={t("del")}
-              onYes={() => {
-                onClose();
-                void run(() => api.deletePlatform(p.id));
-              }}
-            >
-              <button type="button" className="self-start text-bad hover:opacity-75">
-                {t("delPlatform")}
-              </button>
-            </Confirm>
+              </Card>
+            ) : (
+              <p className="text-[13px] text-sub">{t("noKeys")}</p>
+            )}
           </div>
+
+          <MoreKeys p={p} />
+
+          <div className="flex shrink-0 flex-col gap-1.5">
+            <h3 className="text-xs text-sub">{t("defaultModel")}</h3>
+            <ModelPicker
+              value={p.model}
+              models={p.models}
+              onPick={(model) => run(() => api.updatePlatform(p.id, { model }), t("saved"))}
+              onFetch={() => run(() => api.fetchModels(p.id))}
+            />
+            <p className={cn("text-xs text-sub", p.lastError === "model_missing" && "text-err")}>
+              {p.lastError === "model_missing" ? t("checkModel") : t("defaultModelHint")}
+              {p.format === "claude" && ` ${t("claudeNote")}`}
+            </p>
+          </div>
+
+          <div className="flex-1" />
+          <Confirm
+            title={t("delPlatformTitle", { name: p.name })}
+            text={t("delPlatformText", { n: p.keys.length })}
+            action={t("del")}
+            onYes={() => {
+              onClose();
+              void run(() => api.deletePlatform(p.id));
+            }}
+          >
+            <button type="button" className="shrink-0 self-start py-1.5 text-[13px] text-err hover:opacity-75">
+              {t("delPlatform")}
+            </button>
+          </Confirm>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -68,18 +91,26 @@ export function PlatformDrawer({ p, now, onClose }: { p: Platform; now: number; 
 
 function KeyRow({ k, now }: { k: KeyView; now: number }) {
   const t = useT();
+  const lang = useLang();
+  const using = useData().current?.keyId === k.id;
   const [testing, setTesting] = useState(false);
   const [label, setLabel] = useState<string | null>(null);
-  const [replacing, setReplacing] = useState<string | null>(null);
-  const bad = k.status === "invalid";
+  const [editing, setEditing] = useState<"" | "date" | "swap">("");
+  const [detail, setDetail] = useState(false);
+  const gone = keyExpired(k, now);
+  const dead = k.status === "invalid";
+  const left = restLeft(k, now);
+  const expiry = fromText(k.expiry);
+  // 需要用户做点什么，或正在休息时，多一行说明
+  const why = !k.enabled ? "" : gone ? t("goneWhy") : dead ? t("deadWhy") : left ? t("restWhy", { why: reasonText(t, k.reason), t: howLong(left, t) }) : "";
 
+  const tell = (code: string) => {
+    if (code === "ok") toast.success(t("testOk", { name: k.label }));
+    else toast.error(t("testFail", { name: k.label, why: reasonText(t, code) }));
+  };
   const test = async () => {
     setTesting(true);
-    await run(async () => {
-      const code = await api.testKey(k.id);
-      if (code === "ok") toast.success(t("testOk", { name: k.label }));
-      else toast.error(t("testFail", { name: k.label, why: reasonText(t, code) }));
-    });
+    await run(async () => tell(await api.testKey(k.id)));
     setTesting(false);
   };
   const saveLabel = () => {
@@ -87,144 +118,134 @@ function KeyRow({ k, now }: { k: KeyView; now: number }) {
     setLabel(null);
     if (v && v !== k.label) void run(() => api.updateKey(k.id, { label: v }));
   };
-  const replace = async () => {
-    if (await run(() => api.replaceKey(k.id, replacing!), t("saved"))) setReplacing(null);
+  const saveExpiry = async (v: Validity) => {
+    setTesting(true);
+    await run(async () => {
+      const code = await api.setExpiry(k.id, saveText(v));
+      if (code) tell(code);
+      else toast.success(t("saved"));
+    });
+    setTesting(false);
   };
   return (
-    <li className="flex flex-col gap-1.5 border-b border-line px-3 py-2.5 last:border-0">
-      <div className="flex items-center gap-2">
-        {label === null ? (
-          <button type="button" title={t("rename")} className="min-w-0 truncate rounded hover:text-main" onClick={() => setLabel(k.label)}>
-            {k.label}
-          </button>
-        ) : (
-          <Input
-            autoFocus
-            maxLength={20}
-            aria-label={t("rename")}
-            className="h-6 w-28 px-1.5"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            onBlur={saveLabel}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") saveLabel();
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                setLabel(null);
-              }
-            }}
-          />
-        )}
-        <span className="shrink-0 font-mono text-xs text-sub">{k.masked}</span>
-        <span className="flex-1" />
-        <Switch
-          aria-label={k.label}
-          className="scale-90"
-          checked={k.enabled}
-          onCheckedChange={(enabled) => run(() => api.updateKey(k.id, { enabled }))}
-        />
-      </div>
-      <div className="flex h-6 items-center gap-1">
-        <Status look={keyLook(k, now, t)} className="flex-1 text-xs" />
-        {bad && (
-          <Button look="text" size="sm" onClick={() => setReplacing(replacing === null ? "" : null)}>
-            {t("replace")}
-          </Button>
-        )}
-        <Button look="text" size="sm" disabled={testing} onClick={test}>
-          {t(testing ? "testing" : bad ? "retest" : "test")}
+    <li className="flex flex-col gap-2 border-b border-line px-3 py-2.5 last:border-0">
+      <div className="flex items-center gap-2.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-2">
+            {label === null ? (
+              <button type="button" title={t("renameKey")} className="min-w-0 truncate hover:text-link" onClick={() => setLabel(k.label)}>
+                {k.label}
+              </button>
+            ) : (
+              <Input
+                autoFocus
+                maxLength={20}
+                aria-label={t("renameKey")}
+                className="h-[22px] w-24 px-1.5"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                onBlur={saveLabel}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveLabel();
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setLabel(null);
+                  }
+                }}
+              />
+            )}
+            <span className="shrink-0 font-mono text-xs text-sub">{k.masked}</span>
+          </div>
+          <div className="mt-[3px] flex items-center gap-2.5">
+            <Status look={keyLook(k, now, t, using)} className="shrink-0 gap-1.5 text-xs text-sub" />
+            <button
+              type="button"
+              aria-label={t("editExpiry", { name: k.label })}
+              aria-expanded={editing === "date"}
+              onClick={() => setEditing(editing === "date" ? "" : "date")}
+              className="min-w-0 underline decoration-icon underline-offset-3 hover:opacity-75"
+            >
+              <ExpiryText view={expiryView(expiry, new Date(now), lang)} />
+            </button>
+          </div>
+        </div>
+        <Button look="text" size="tiny" disabled={testing} onClick={test}>
+          {t(testing ? "testing" : "test")}
         </Button>
+        <Switch aria-label={t("toggleKey", { name: k.label })} checked={k.enabled} onCheckedChange={(enabled) => run(() => api.updateKey(k.id, { enabled }))} />
         <Confirm title={t("delKeyTitle", { name: k.label })} text={t("delKeyText")} action={t("del")} onYes={() => run(() => api.deleteKey(k.id))}>
-          <Button look="quiet" size="sm" className="-mr-1 px-1.5" aria-label={t("del")}>
-            <Trash2 size={14} />
-          </Button>
+          <button type="button" aria-label={t("deleteKey", { name: k.label })} className="px-0.5 py-1.5 text-icon hover:text-err">
+            <Trash2 size={15} strokeWidth={1.8} />
+          </button>
         </Confirm>
       </div>
-      {k.lastError && k.enabled && (bad || (k.cooldownUntil ?? 0) > now) && (
-        <p className="line-clamp-2 text-xs break-words text-sub" title={k.lastError}>
-          {k.lastError}
-        </p>
-      )}
-      {replacing !== null && (
-        <div className="flex gap-2">
-          <Input
-            autoFocus
-            type="password"
-            aria-label={t("newKey")}
-            placeholder={t("newKey")}
-            value={replacing}
-            onChange={(e) => setReplacing(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && replacing.trim() && void replace()}
-          />
-          <Button look="main" disabled={!replacing.trim()} onClick={replace}>
-            {t("save")}
-          </Button>
+      {why && (
+        <div className="flex items-center gap-2.5 text-xs text-sub">
+          <span className="min-w-0 flex-1">
+            {why}
+            {k.lastError && !gone && (
+              <button type="button" className="ml-2 text-link hover:opacity-75" onClick={() => setDetail(!detail)}>
+                {t(detail ? "hideDetail" : "detail")}
+              </button>
+            )}
+          </span>
+          {(gone || dead) && (
+            <button type="button" className="shrink-0 text-link hover:opacity-75" onClick={() => setEditing(editing === "swap" ? "" : "swap")}>
+              {t("swap")}
+            </button>
+          )}
         </div>
       )}
+      {why && detail && !gone && <p className="text-xs break-words text-sub select-text">{k.lastError}</p>}
+      {editing === "swap" && <Swap id={k.id} onDone={() => setEditing("")} />}
+      {editing === "date" && <ExpiryEditor compact value={expiry} onChange={saveExpiry} />}
     </li>
   );
 }
 
-function AddKeys({ id }: { id: number }) {
+function Swap({ id, onDone }: { id: number; onDone: () => void }) {
   const t = useT();
   const [text, setText] = useState("");
-  const add = () =>
-    run(async () => {
-      const [a, b] = await api.addKeys(id, text);
+  const save = async () => {
+    const k = pickKeys(text)[0];
+    if (!k) return void toast.error(t("keyNotFound"));
+    if (await run(() => api.replaceKey(id, { key: k.key, expiry: saveText(k.expiry), ok: false }), t("saved"))) onDone();
+  };
+  return (
+    <div className="flex gap-2">
+      <Input autoFocus type="password" aria-label={t("swapPlaceholder")} placeholder={t("swapPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />
+      <Button size="sm" look="main" disabled={!text.trim()} onClick={save}>
+        {t("save")}
+      </Button>
+    </div>
+  );
+}
+
+function MoreKeys({ p }: { p: Platform }) {
+  const t = useT();
+  const [text, setText] = useState("");
+  const add = () => {
+    // 内容里写了别的网站的网址，就不能把它的 Key 加到这个平台
+    const other = /https?:/i.test(text) && parsePaste(text).find((f) => f.url && host(f.url) !== host(p.apiUrl));
+    if (other) return void toast.error(t("otherSite", { host: host(other.url) }), { duration: 5000 });
+    const keys = pickKeys(text);
+    if (!keys.length) return void toast.error(t("keyNotFound"));
+    void run(async () => {
+      const [a, b] = await api.addKeys(p.id, keys.map((k) => ({ key: k.key, expiry: saveText(k.expiry), ok: false })));
       setText("");
       if (!a) toast.info(t("allDup"));
       else toast.success(t(b ? "addedKeysDup" : "addedKeys", { a, b }));
     });
-  return (
-    <Field label={t("addKeys")}>
-      <div className="flex items-end gap-2">
-        <Textarea rows={2} aria-label={t("addKeys")} placeholder={t("keysPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} />
-        <Button look="main" disabled={!text.trim()} onClick={add}>
-          {t("add")}
-        </Button>
-      </div>
-    </Field>
-  );
-}
-
-function Model({ p }: { p: Platform }) {
-  const t = useT();
-  const [model, setModel] = useState(p.model);
-  const save = (v: string) => {
-    if (!v) setModel(p.model);
-    else if (v !== p.model) void run(() => api.updatePlatform(p.id, { model: v }), t("saved"));
   };
   return (
-    <Field label={t("defaultModel")} hint={t("defaultModelHint")}>
-      <ModelPicker
-        value={model}
-        models={p.models}
-        onChange={setModel}
-        onDone={save}
-        canFetch={p.keys.length > 0}
-        onFetch={async () => void (await run(() => api.fetchModels({ platformId: p.id })))}
-      />
-      {p.lastError === "model_missing" && <p className="text-xs text-bad">{t("checkModel")}</p>}
-    </Field>
-  );
-}
-
-function Address({ p }: { p: Platform }) {
-  const t = useT();
-  const [url, setUrl] = useState(p.apiUrl);
-  const save = async () => {
-    if (!(await run(() => api.updatePlatform(p.id, { apiUrl: url }), t("saved")))) setUrl(p.apiUrl);
-  };
-  return (
-    <Field label={t("url")} hint={p.format === "claude" ? t("claudeNote") : undefined}>
-      <div className="flex gap-2">
-        <Input aria-label={t("url")} value={url} onChange={(e) => setUrl(e.target.value)} />
-        {url.trim() !== p.apiUrl && (
-          <Button look="main" onClick={save}>
-            {t("save")}
-          </Button>
-        )}
-      </div>
-    </Field>
+    <div className="flex shrink-0 flex-col gap-1.5">
+      <label htmlFor="more-keys" className="text-xs text-sub">
+        {t("moreKeys")}
+      </label>
+      <Textarea id="more-keys" className="h-[62px] bg-card py-[9px]" placeholder={t("moreKeysPlaceholder")} value={text} onChange={(e) => setText(e.target.value)} />
+      <Button look="main" className="self-end" disabled={!text.trim()} onClick={add}>
+        {t("add")}
+      </Button>
+    </div>
   );
 }

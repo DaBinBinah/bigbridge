@@ -1,4 +1,5 @@
 export type KeyStatus = "unknown" | "ok" | "cooling" | "invalid";
+export type Format = "openai" | "claude";
 
 export interface KeyView {
   id: number;
@@ -10,6 +11,8 @@ export interface KeyView {
   cooldownUntil: number | null;
   lastError: string;
   lastUsedAt: number | null;
+  /** 写法见 expiry.ts 的 saveText */
+  expiry: string;
 }
 
 export interface Platform {
@@ -17,7 +20,7 @@ export interface Platform {
   preset: string;
   name: string;
   apiUrl: string;
-  format: "openai" | "claude";
+  format: Format;
   enabled: boolean;
   model: string;
   models: string[];
@@ -29,6 +32,7 @@ export interface Platform {
 export interface Settings {
   port: number;
   closeToTray: boolean;
+  remindExpiry: boolean;
   proxyEnabled: boolean;
   proxyUrl: string;
   language: "zh" | "en";
@@ -36,12 +40,24 @@ export interface Settings {
   strategy: "rotate" | "drain";
 }
 
+export interface Totals {
+  today: number;
+  week: number;
+  month: number;
+  quarter: number;
+  year: number;
+  all: number;
+}
+
 export interface Snapshot {
   platforms: Platform[];
   status: { running: boolean; error: string };
-  current: { platform: string; keyLabel: string } | null;
+  current: { platform: string; keyLabel: string; keyId: number } | null;
   settings: Settings;
   today: { requests: number; switches: number };
+  tokens: Totals;
+  /** 有没有别的软件用大桥成功过 */
+  connected: boolean;
   address: string;
   localKey: string;
   version: string;
@@ -64,14 +80,37 @@ export interface RequestRecord {
   statusCode: number | null;
   durationMs: number;
   switches: SwitchStep[];
+  tokens: number;
+  tokensEstimated: boolean;
 }
 
-export interface NewPlatform {
+export interface NewKey {
+  key: string;
+  expiry: string;
+  ok: boolean;
+}
+
+export interface SaveItem {
   preset: string;
   name: string;
   apiUrl: string;
-  format: "openai" | "claude";
+  format: Format;
   model: string;
   models: string[];
-  keys: string;
+  keys: NewKey[];
 }
+
+/** 自动测试的结果 */
+export interface Outcome {
+  ok: boolean;
+  apiUrl: string;
+  format: Format;
+  model: string;
+  models: string[];
+  ms: number;
+  reason: string;
+  detail: string;
+}
+
+/** 从托盘小窗或菜单能直接翻到的页 */
+export type Page = "home" | "add" | "connect" | "records" | "settings" | "about";

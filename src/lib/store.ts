@@ -50,30 +50,46 @@ export async function run(job: () => Promise<unknown>, done?: string): Promise<b
   }
 }
 
+/** 数据有变化、回到窗口、电脑睡醒、过了 0 点，都重新读一遍。 */
 export function useLive() {
   useEffect(() => {
-    void refresh();
-    const off = listen("changed", () => void refresh());
-    return () => void off.then((f) => f());
+    const again = () => void refresh();
+    again();
+    const off = listen("changed", again);
+    addEventListener("focus", again);
+    document.addEventListener("visibilitychange", again);
+    let day = new Date().toDateString();
+    const id = setInterval(() => {
+      if (new Date().toDateString() === day) return;
+      day = new Date().toDateString();
+      again();
+    }, 15_000);
+    return () => {
+      void off.then((f) => f());
+      removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", again);
+      clearInterval(id);
+    };
   }, []);
 }
 
 /** 界面都在数据读到后才画，所以这里一定有值。 */
 export const useData = () => useStore((s) => s.data!);
+export const useLang = () => useStore((s) => s.data?.settings.language ?? "zh");
 
 export function useT(): T {
-  const lang = useStore((s) => s.data?.settings.language ?? "zh");
+  const lang = useLang();
   return useMemo(() => translator(lang), [lang]);
 }
 
-/** 当前时间；有倒计时才每秒走一次。 */
-export function useNow(ticking: boolean): number {
+/** 当前时间。有倒计时每秒走一次，平时 15 秒一次，到期和过 0 点时文字会跟着变。 */
+export function useNow(ticking = false): number {
+  const data = useStore((s) => s.data);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     setNow(Date.now());
-    if (!ticking) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const id = setInterval(() => setNow(Date.now()), ticking ? 1000 : 15_000);
     return () => clearInterval(id);
-  }, [ticking]);
+  }, [ticking, data]);
   return now;
 }

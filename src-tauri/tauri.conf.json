@@ -32,7 +32,7 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "免费 AI 额度，一座桥全接上",
+    "shortDescription": "免费 AI 额度，大桥全接上",
     "copyright": "Copyright 2026 yedabin",
     "resources": {
       "../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES"

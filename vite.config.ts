@@ -16,5 +16,7 @@ export default defineConfig({
     css: false,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
+    // 这两个用 node 自带的测试跑，见 scripts/test-parse.mjs
+    exclude: ["src/lib/parse.test.ts", "src/lib/expiry.test.ts"],
   },
 });

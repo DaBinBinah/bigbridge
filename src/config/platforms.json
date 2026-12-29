@@ -1,11 +1,11 @@
 [
-  { "id": "zhipu", "name": "智谱 GLM", "nameEn": "Zhipu GLM", "url": "https://open.bigmodel.cn/api/paas/v4", "mark": "智", "color": "#3B6FF6" },
-  { "id": "siliconflow", "name": "硅基流动", "nameEn": "SiliconFlow", "url": "https://api.siliconflow.cn/v1", "mark": "硅", "color": "#7C4DFF" },
-  { "id": "modelscope", "name": "魔搭 ModelScope", "nameEn": "ModelScope", "url": "https://api-inference.modelscope.cn/v1", "mark": "M", "color": "#10A08C" },
-  { "id": "openrouter", "name": "OpenRouter", "url": "https://openrouter.ai/api/v1", "mark": "O", "color": "#1C1C1E" },
-  { "id": "groq", "name": "Groq", "url": "https://api.groq.com/openai/v1", "mark": "G", "color": "#E8590C" },
-  { "id": "gemini", "name": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai", "mark": "G", "color": "#1A73E8" },
-  { "id": "cerebras", "name": "Cerebras", "url": "https://api.cerebras.ai/v1", "mark": "C", "color": "#D6336C" },
-  { "id": "nvidia", "name": "NVIDIA", "url": "https://integrate.api.nvidia.com/v1", "mark": "N", "color": "#4F8A10" },
-  { "id": "mistral", "name": "Mistral", "url": "https://api.mistral.ai/v1", "mark": "M", "color": "#C2570C" }
+  { "id": "zhipu", "nameEn": "Zhipu GLM", "mark": "智", "color": "#3B6CF6" },
+  { "id": "siliconflow", "nameEn": "SiliconFlow", "mark": "硅", "color": "#7C4DFF" },
+  { "id": "modelscope", "nameEn": "ModelScope", "mark": "M", "color": "#0B7D70" },
+  { "id": "openrouter", "mark": "O", "color": "#3A3A3F" },
+  { "id": "groq", "mark": "G", "color": "#C2410C" },
+  { "id": "gemini", "mark": "G", "color": "#1A73E8" },
+  { "id": "cerebras", "mark": "C", "color": "#D6336C" },
+  { "id": "nvidia", "mark": "N", "color": "#4F8A10" },
+  { "id": "mistral", "mark": "M", "color": "#B4530A" }
 ]

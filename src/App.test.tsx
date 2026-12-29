@@ -3,31 +3,58 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import type { Snapshot } from "./lib/types";
+import { reset } from "./lib/flow";
 import { useStore } from "./lib/store";
-import { records, sample } from "./test/sample";
+import type { Outcome, Snapshot } from "./lib/types";
+import { day, records, sample } from "./test/sample";
 
+const K1 = "sk-" + "a1B2c3D4".repeat(4);
+const K2 = "sk-" + "z9Y8x7W6".repeat(4);
+const URL1 = "https://api.example.com/v1";
+
+type Probe = { apiUrl: string; key: string; format: string; models: string[] };
 let data: Snapshot;
 let calls: [string, unknown][];
 let fail: Record<string, string>;
+let clip: string;
+let known: Record<string, string>;
+let probe: (i: Probe) => Partial<Outcome>;
+
+const pass = (i: Probe): Outcome => ({ ok: true, apiUrl: i.apiUrl, format: "openai", model: i.models[0] ?? "qwen-plus", models: ["qwen-plus", "qwen-max"], ms: 800, reason: "", detail: "" });
+const no = (reason: string, detail = ""): Partial<Outcome> => ({ ok: false, apiUrl: URL1, format: "openai", model: "", models: [], ms: 0, reason, detail });
 
 beforeEach(() => {
   data = sample(Date.now());
   calls = [];
   fail = {};
+  clip = "";
+  known = {};
+  probe = pass;
+  reset();
   useStore.setState({ data: null, error: "" });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-  mockIPC((cmd, args) => {
-    calls.push([cmd, args]);
-    if (fail[cmd]) throw fail[cmd];
-    if (cmd === "get_snapshot") return structuredClone(data);
-    if (cmd === "list_records") return records(Date.now());
-    if (cmd === "get_autostart") return false;
-    if (cmd === "fetch_models") return ["glm-4.5-flash", "glm-4.6"];
-    if (cmd === "add_keys") return [2, 1];
-    if (cmd === "test_key") return "ok";
-    if (cmd === "add_platform") return 200;
-  }, { shouldMockEvents: true });
+  mockIPC(
+    (cmd, args) => {
+      const a = args as any;
+      calls.push([cmd, a]);
+      if (fail[cmd]) throw fail[cmd];
+      if (cmd === "get_snapshot") return structuredClone(data);
+      if (cmd === "list_records") return records(Date.now());
+      if (cmd === "get_autostart") return false;
+      if (cmd === "read_clipboard") return clip;
+      if (cmd === "find_known") return a.keys.map((k: string) => known[k] ?? null);
+      if (cmd === "probe_platform") return { ...pass(a.input), ...probe(a.input) };
+      if (cmd === "save_platforms") {
+        data.platforms = sample(Date.now()).platforms;
+        return { added: a.items.flatMap((i: any) => i.keys).length, duplicate: 0 };
+      }
+      if (cmd === "fetch_models") return ["glm-4.5-flash", "glm-4.6"];
+      if (cmd === "add_keys") return [a.keys.length, 0];
+      if (cmd === "test_key") return "ok";
+      if (cmd === "set_key_expiry") return null;
+    },
+    { shouldMockEvents: true },
+  );
 });
 afterEach(async () => {
   cleanup();
@@ -37,18 +64,34 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const sent = (cmd: string) => calls.filter(([c]) => c === cmd).map(([, a]) => a);
+const sent = (cmd: string) => calls.filter(([c]) => c === cmd).map(([, a]) => a) as any[];
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const click = async (name: string | RegExp) => fireEvent.click(await screen.findByRole("button", { name }));
+const tab = (name: string) => fireEvent.click(screen.getByRole("radio", { name }));
 const open = async () => {
   render(<App />);
   await screen.findByRole("heading", { name: "大桥" });
 };
-
-it("主页显示地址、平台、五种状态和今天的数字，画好后才叫窗口出来", async () => {
+/** 从空软件开始，剪贴板里放好内容，点一次“粘贴并识别”。 */
+const paste = async (text: string) => {
+  clip = text;
+  data.platforms = [];
   await open();
-  for (const text of ["http://127.0.0.1:8866/v1", "智谱 GLM · 主号", "可用 · 2 / 3", "Key 失效，点开更换", "已关闭", "今天 128 次请求 · 自动换了 6 次"]) {
+  await click("粘贴并识别");
+};
+const saved = () => sent("save_platforms")[0].items;
+
+// ---------- 主页 ----------
+
+it("主页显示平台、六种状态、有效期和今天的数字，画好后才叫窗口出来", async () => {
+  await open();
+  const now = Date.now();
+  for (const text of [
+    "正在用 智谱 GLM · 主号", "长期有效", "可用 · 2 / 3", `最早 ${day(now, 2)} 到期，剩 2 天`, "休息中 · 4 分钟后回来", `${day(now, 92)} 到期，剩 92 天`,
+    "已过期，点这里换", `${day(now, -1)} 已过期`, "已关闭", "没填有效期", "今天 128 次请求 · 自动换了 6 次",
+  ]) {
     expect(screen.getByText(text)).toBeInTheDocument();
   }
-  expect(screen.getByText(/休息中 · 04:3\d 后回来/)).toBeInTheDocument();
   expect(sent("window_ready")).toHaveLength(1);
 });
 
@@ -59,108 +102,257 @@ it("后端说有变化，界面马上跟着变", async () => {
   expect(await screen.findByText("今天 129 次请求 · 自动换了 6 次")).toBeInTheDocument();
 });
 
-it("没有平台时先引导放 Key", async () => {
-  data.platforms = [];
+it("回到窗口时重新读一遍，过夜后有效期不会停在昨天", async () => {
   await open();
-  expect(screen.getByText("先放一把 Key 进来")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "添加平台" }));
-  expect(await screen.findByText("选一个平台")).toBeInTheDocument();
+  const n = sent("get_snapshot").length;
+  fireEvent(window, new Event("focus"));
+  await waitFor(() => expect(sent("get_snapshot").length).toBeGreaterThan(n));
 });
 
-it("端口被占用时说明原因，并能去设置里换", async () => {
+it("端口被占用时说明原因，点一下就到改端口的地方", async () => {
   data.status = { running: false, error: "端口 8866 被别的软件占用了，请换一个" };
   await open();
   expect(screen.getByText(data.status.error)).toBeInTheDocument();
   expect(screen.getByText("没有启动")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "去设置" }));
-  const port = await screen.findByLabelText("端口");
-  fireEvent.change(port, { target: { value: "9000" } });
-  fireEvent.blur(port);
-  await waitFor(() => expect(sent("save_settings")).toEqual([{ patch: { port: 9000 } }]));
+  await click("去设置");
+  fireEvent.change(await screen.findByLabelText("端口"), { target: { value: "9900" } });
+  fireEvent.blur(screen.getByLabelText("端口"));
+  await waitFor(() => expect(sent("save_settings")).toEqual([{ patch: { port: 9900 } }]));
 });
 
-it("不合理的端口不会保存", async () => {
+it("点开关只改开关，不会打开抽屉；能暂停", async () => {
   await open();
-  fireEvent.click(screen.getByRole("radio", { name: "设置" }));
-  const port = await screen.findByLabelText("端口");
-  fireEvent.change(port, { target: { value: "80" } });
-  fireEvent.blur(port);
-  expect(await screen.findByText("端口请填 1024 到 65535 之间的数字")).toBeInTheDocument();
-  expect(port).toHaveValue("8866");
-  expect(sent("save_settings")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("switch", { name: "启用 Groq" }));
+  await waitFor(() => expect(sent("update_platform")).toEqual([{ id: 104, patch: { enabled: false } }]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await click("运行中");
+  await waitFor(() => expect(sent("stop_server")).toHaveLength(1));
 });
 
-it("添加平台：填 Key、获取模型、选一个、提交", async () => {
-  data.platforms = [];
-  await open();
-  fireEvent.click(screen.getByRole("button", { name: "添加平台" }));
-  fireEvent.click(await screen.findByRole("button", { name: /智谱 GLM/ }));
-  const add = screen.getByRole("button", { name: "添加" });
-  expect(add).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Key"), { target: { value: "k-one\nk-two" } });
-  fireEvent.click(screen.getByRole("button", { name: "获取列表" }));
-  fireEvent.mouseDown(await screen.findByRole("option", { name: "glm-4.6" }));
-  expect(add).toBeEnabled();
-  fireEvent.click(add);
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(sent("add_platform")).toEqual([
-    {
-      input: {
-        preset: "zhipu",
-        name: "智谱 GLM",
-        apiUrl: "https://open.bigmodel.cn/api/paas/v4",
-        format: "openai",
-        keys: "k-one\nk-two",
-        model: "glm-4.6",
-        models: ["glm-4.5-flash", "glm-4.6"],
-      },
-    },
+// ---------- 粘贴 ----------
+
+it("从空软件开始，点两次就能保存并可用，然后自动到连接页", async () => {
+  await paste(`接口地址：${URL1}\n密钥：${K1}\n模型：qwen-plus\n有效期：2099年12月31号`);
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+  expect(screen.getByText("刚刚发了一句话测试，0.8 秒收到回答")).toBeInTheDocument();
+  expect(screen.getByText("example.com")).toBeInTheDocument();
+  expect(screen.getByLabelText("有效期")).toHaveValue("2099-12-31");
+  expect(document.body.textContent).not.toContain(K1);
+  await click("保存并使用");
+  expect(await screen.findByRole("heading", { name: "连接别的软件" })).toBeInTheDocument();
+  expect(saved()).toEqual([
+    { preset: "", name: "example.com", apiUrl: URL1, format: "openai", model: "qwen-plus", models: ["qwen-plus", "qwen-max"], keys: [{ key: K1, expiry: "2099-12-31", ok: true }] },
   ]);
 });
 
-it("添加失败时窗口不关，填的内容还在", async () => {
+it("直接按粘贴键也会自动识别，不读剪贴板", async () => {
   data.platforms = [];
-  fail.add_platform = "地址不对";
   await open();
-  fireEvent.click(screen.getByRole("button", { name: "添加平台" }));
-  fireEvent.click(await screen.findByRole("button", { name: /Groq/ }));
-  fireEvent.change(screen.getByLabelText("Key"), { target: { value: "k-one" } });
-  fireEvent.change(screen.getByLabelText("默认模型"), { target: { value: "my-model" } });
-  fireEvent.click(screen.getByRole("button", { name: "添加" }));
-  expect(await screen.findByText("地址不对")).toBeInTheDocument();
-  expect(screen.getByLabelText("Key")).toHaveValue("k-one");
+  const box = screen.getByLabelText("把平台给你的内容，整段粘贴进来");
+  fireEvent.paste(box);
+  fireEvent.change(box, { target: { value: `${URL1} ${K1}` } });
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+  expect(sent("read_clipboard")).toHaveLength(0);
 });
 
-it("抽屉里能测试、改备注、关掉、更换和加 Key", async () => {
+it("打开软件时不偷看剪贴板；没复制或认不出时说清楚", async () => {
+  await paste("");
+  expect(await screen.findByRole("alert")).toHaveTextContent("还没有复制文字");
+  clip = "今天天气不错";
+  await click("粘贴并识别");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("没认出网址和 Key"));
+  cleanup();
+  calls = [];
   await open();
-  fireEvent.click(screen.getByText("Groq"));
-  const box = within(await screen.findByRole("dialog"));
-  expect(box.getByText("gsk_…Zk2P")).toBeInTheDocument();
+  expect(sent("read_clipboard")).toHaveLength(0);
+});
 
-  fireEvent.click(box.getByRole("button", { name: "重新测试" }));
+it("只有普通 Key 时只问网址，问到之前不联网", async () => {
+  await paste(K1);
+  expect(await screen.findByRole("heading", { name: "就差一步" })).toBeInTheDocument();
+  expect(screen.getByText("sk-a…c3D4")).toBeInTheDocument();
+  expect(sent("probe_platform")).toHaveLength(0);
+  clip = "不是网址";
+  await click("粘贴并继续");
+  expect(await screen.findByRole("alert")).toHaveTextContent("没找到网址");
+  fireEvent.change(screen.getByLabelText("再粘贴一下网址"), { target: { value: "api.example.com/v1" } });
+  await click("粘贴并继续");
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+  expect(sent("probe_platform").map((p) => [p.input.apiUrl, p.input.key])).toEqual([[URL1, K1]]);
+});
+
+it("只有网址时问 Key", async () => {
+  await paste(URL1);
+  fireEvent.change(await screen.findByLabelText("再粘贴一下 Key"), { target: { value: K1 } });
+  await click("粘贴并继续");
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+});
+
+it("一次粘贴多个平台全部列出，每把 Key 只发给自己的网址，一起保存", async () => {
+  await paste(`A站 https://a.example.com/v1\nkey: ${K1}\nB站 https://b.example.com/v1\nkey: ${K2}`);
+  expect(await screen.findByText("认出来了 2 个平台，请看一眼")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getAllByText("已经连通，可以用")).toHaveLength(2));
+  expect(sent("probe_platform").map((p) => [p.input.apiUrl, p.input.key])).toEqual([["https://a.example.com/v1", K1], ["https://b.example.com/v1", K2]]);
+  await click("保存并使用");
+  await waitFor(() => expect(saved().map((i: any) => i.keys.length)).toEqual([1, 1]));
+});
+
+it("同一个平台两把 Key：先用一把找对网址，再测另一把，各有各的有效期", async () => {
+  probe = (i) => (i.key === K2 ? no("invalid") : { apiUrl: `${URL1}` });
+  await paste(`https://api.example.com\n${K1} 2099-01-01到期\n${K2}`);
+  expect(await screen.findByText("2 把 Key 里有 1 把能用")).toBeInTheDocument();
+  expect(sent("probe_platform")[1].input).toMatchObject({ apiUrl: URL1, format: "openai", models: ["qwen-plus"], key: K2 });
+  const [first, second] = screen.getAllByLabelText("有效期");
+  expect([first, second].map((e) => (e as HTMLInputElement).value)).toEqual(["2099-01-01", ""]);
+  fireEvent.click(screen.getAllByRole("button", { name: "长期有效" })[1]);
+  await click("保存并使用");
+  await waitFor(() => expect(saved()[0].keys).toEqual([{ key: K1, expiry: "2099-01-01", ok: true }, { key: K2, expiry: "never", ok: false }]));
+});
+
+it("测试没通过也不丢内容，说清原因，能再试也能先保存", async () => {
+  probe = () => no("network", "error 111");
+  await paste(`${URL1} ${K1}`);
+  expect(await screen.findByText("连不上这个网址")).toBeInTheDocument();
+  expect(screen.queryByText("error 111")).toBeNull();
+  await click("查看详情");
+  expect(screen.getByText("error 111")).toBeInTheDocument();
+  // 去设置里看一眼再回来，内容还在
+  tab("设置");
+  tab("平台");
+  expect(await screen.findByText("连不上这个网址")).toBeInTheDocument();
+  probe = pass;
+  await click("再试一次");
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+});
+
+it("没通过也可以先保存", async () => {
+  probe = () => no("rate_limit");
+  await paste(`${URL1} ${K1}`);
+  expect(await screen.findByText("Key 没问题，只是现在用得太勤")).toBeInTheDocument();
+  await click("先保存");
+  await waitFor(() => expect(saved()[0].keys).toEqual([{ key: K1, expiry: "", ok: false }]));
+});
+
+it("平台没给模型列表时才问模型名，填完自动再测", async () => {
+  probe = (i) => (i.models.length ? {} : no("need_model"));
+  await paste(`${URL1} ${K1}`);
+  fireEvent.change(await screen.findByLabelText("填一个模型名"), { target: { value: "my-model" } });
+  await click("测试");
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+  expect(sent("probe_platform").at(-1).input.models).toEqual(["my-model"]);
+});
+
+it("没有加密的网址，用户点继续之前不把 Key 发出去", async () => {
+  await paste(`http://1.2.3.4:3000/v1 ${K1}`);
+  expect(await screen.findByText("这个网址没有加密，Key 可能被别人看到")).toBeInTheDocument();
+  expect(sent("probe_platform")).toHaveLength(0);
+  expect(button("保存并使用")).toBeDisabled();
+  await click("继续");
+  expect(await screen.findByText("已经连通，可以用")).toBeInTheDocument();
+});
+
+it("已经有的 Key 不重复测、不重复加", async () => {
+  known = { [K1]: "example.com 主号" };
+  await paste(`${URL1}\n${K1}`);
+  expect((await screen.findAllByText("这把已经有了")).length).toBeGreaterThan(0);
+  expect(sent("probe_platform")).toHaveLength(0);
+  await click("知道了");
+  expect(sent("save_platforms")).toHaveLength(0);
+});
+
+it("推算出来的有效期请用户确认，7 天和 30 天从今天算起", async () => {
+  await paste(`${URL1}\n${K1}\n有效期10天`);
+  expect(await screen.findByText(/这是推算出来的，请确认一下日期/)).toBeInTheDocument();
+  await click("7 天");
+  expect(screen.getByLabelText("有效期")).toHaveValue(day(Date.now(), 7));
+  fireEvent.change(screen.getByLabelText("有效期"), { target: { value: "2099/2/3" } });
+  fireEvent.blur(screen.getByLabelText("有效期"));
+  await waitFor(() => expect(screen.getByLabelText("有效期")).toHaveValue("2099-02-03"));
+  fireEvent.change(screen.getByLabelText("有效期"), { target: { value: "随便" } });
+  fireEvent.blur(screen.getByLabelText("有效期"));
+  expect(await screen.findByText("日期没看懂，例子：2026-12-31")).toBeInTheDocument();
+  expect(screen.getByLabelText("有效期")).toHaveValue("2099-02-03");
+});
+
+it("保存失败时内容还在；关闭后清空，不留 Key", async () => {
+  fail.save_platforms = "数据库打不开";
+  await paste(`${URL1} ${K1}`);
+  await screen.findByText("已经连通，可以用");
+  await click("保存并使用");
+  expect(await screen.findByText("数据库打不开")).toBeInTheDocument();
+  expect(screen.getByText("sk-a…c3D4")).toBeInTheDocument();
+  await click("关闭");
+  expect(screen.getByLabelText("把平台给你的内容，整段粘贴进来")).toHaveValue("");
+});
+
+it("旧的测试结果回来得晚，不会盖住新粘贴的", async () => {
+  let done = (_: unknown) => {};
+  probe = () => new Promise((r) => (done = r)) as any;
+  await paste(`${URL1} ${K1}`);
+  await screen.findByText("正在测试…");
+  await click("关闭");
+  await act(async () => done(null));
+  expect(screen.getByText("粘贴一次，就能用")).toBeInTheDocument();
+});
+
+// ---------- 抽屉 ----------
+
+const drawer = async (name: string) => {
+  await open();
+  fireEvent.click(screen.getByText(name));
+  return within(await screen.findByRole("dialog"));
+};
+
+it("抽屉里能测试、改备注、关掉、改有效期、更换", async () => {
+  const box = await drawer("Groq");
+  expect(box.getByText("gsk_…Zk2P")).toBeInTheDocument();
+  fireEvent.click(box.getByRole("button", { name: "测试" }));
   await waitFor(() => expect(sent("test_key")).toEqual([{ id: 7 }]));
 
   fireEvent.click(box.getByRole("button", { name: "主号" }));
   fireEvent.change(box.getByLabelText("点一下改备注"), { target: { value: "公司" } });
   fireEvent.keyDown(box.getByLabelText("点一下改备注"), { key: "Enter" });
-  fireEvent.click(box.getByRole("switch", { name: "主号" }));
+  fireEvent.click(box.getByRole("switch", { name: "启用 主号" }));
   await waitFor(() => expect(sent("update_key")).toEqual([{ id: 7, label: "公司" }, { id: 7, enabled: false }]));
 
-  fireEvent.click(box.getByRole("button", { name: "更换" }));
-  fireEvent.change(box.getByLabelText("粘贴新的 Key"), { target: { value: "gsk_new" } });
-  fireEvent.click(box.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(sent("replace_key")).toEqual([{ id: 7, key: "gsk_new" }]));
+  fireEvent.click(box.getByRole("button", { name: "改 主号 的有效期" }));
+  fireEvent.click(await box.findByRole("button", { name: "长期有效" }));
+  await waitFor(() => expect(sent("set_key_expiry")).toEqual([{ id: 7, expiry: "never" }]));
 
-  fireEvent.change(box.getByLabelText("添加 Key"), { target: { value: "a\nb\nb" } });
+  fireEvent.click(box.getByRole("button", { name: "换一把" }));
+  fireEvent.change(box.getByLabelText("粘贴新的 Key"), { target: { value: `${K1} 有效期 2099-01-02` } });
+  fireEvent.click(box.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(sent("replace_key")).toEqual([{ id: 7, key: { key: K1, expiry: "2099-01-02", ok: false } }]));
+});
+
+it("再加 Key：整段粘贴能认；别的网站的内容不收", async () => {
+  const box = await drawer("硅基流动");
+  expect(box.getByText("Key · 3 把")).toBeInTheDocument();
+  const area = box.getByLabelText("再加几把 Key");
+  fireEvent.change(area, { target: { value: `${URL1}\n${K1}` } });
   fireEvent.click(box.getByRole("button", { name: "添加" }));
-  expect(await screen.findByText("加了 2 把，1 把重复的已跳过")).toBeInTheDocument();
-  expect(sent("add_keys")).toEqual([{ platformId: 104, text: "a\nb\nb" }]);
+  expect(await screen.findByText(/这段内容是 api.example.com 的/)).toBeInTheDocument();
+  expect(sent("add_keys")).toHaveLength(0);
+  fireEvent.change(area, { target: { value: `密钥：${K1}\n${K2} 2099-05-01到期` } });
+  fireEvent.click(box.getByRole("button", { name: "添加" }));
+  await waitFor(() => expect(sent("add_keys")).toEqual([{ platformId: 102, keys: [{ key: K1, expiry: "", ok: false }, { key: K2, expiry: "2099-05-01", ok: false }] }]));
+  expect(area).toHaveValue("");
+});
+
+it("默认模型能从列表里挑，也能直接填", async () => {
+  const box = await drawer("智谱 GLM");
+  fireEvent.click(box.getByRole("button", { name: "默认模型" }));
+  fireEvent.click(await screen.findByRole("option", { name: "glm-4.6" }));
+  await waitFor(() => expect(sent("update_platform")).toEqual([{ id: 101, patch: { model: "glm-4.6" } }]));
+  fireEvent.click(box.getByRole("button", { name: "默认模型" }));
+  fireEvent.change(await screen.findByLabelText("搜索，或直接填模型名"), { target: { value: "glm-9" } });
+  fireEvent.click(await screen.findByText("就用“glm-9”"));
+  await waitFor(() => expect(sent("update_platform")).toHaveLength(2));
 });
 
 it("删除平台前要确认", async () => {
-  await open();
-  fireEvent.click(screen.getByText("硅基流动"));
-  fireEvent.click(await screen.findByRole("button", { name: "删除这个平台" }));
+  const box = await drawer("硅基流动");
+  fireEvent.click(box.getByRole("button", { name: "删除这个平台" }));
   const ask = await screen.findByRole("alertdialog");
   expect(ask).toHaveTextContent("它的 3 把 Key 会一起删掉");
   expect(sent("delete_platform")).toHaveLength(0);
@@ -168,38 +360,93 @@ it("删除平台前要确认", async () => {
   await waitFor(() => expect(sent("delete_platform")).toEqual([{ id: 102 }]));
 });
 
-it("点开关只改开关，不会打开抽屉", async () => {
+// ---------- 连接、记录、分享、设置、关于、托盘 ----------
+
+it("连接页能复制三样；收到成功的请求后变绿", async () => {
+  data.today.requests = 0;
   await open();
-  fireEvent.click(screen.getByRole("switch", { name: "启用 Groq" }));
-  await waitFor(() => expect(sent("update_platform")).toEqual([{ id: 104, patch: { enabled: false } }]));
-  expect(screen.queryByRole("dialog")).toBeNull();
+  await click("连接别的软件");
+  expect(await screen.findByText("bb-4…c81f")).toBeInTheDocument();
+  expect(screen.getByText("还没收到别的软件的请求，收到后这里会变绿。")).toBeInTheDocument();
+  for (const n of ["复制网址", "复制Key", "复制模型", "一次复制三样"]) await click(n);
+  await waitFor(() => expect(sent("copy_connection").map((a) => a.what)).toEqual(["url", "key", "model", "all"]));
+  data.today.requests = 1;
+  await act(() => emit("changed"));
+  expect(await screen.findByText(/收到请求了，但还没有成功/)).toBeInTheDocument();
+  data.connected = true;
+  await act(() => emit("changed"));
+  expect(await screen.findByText("接通了，可以用了")).toBeInTheDocument();
 });
 
-it("能切换用法，能暂停", async () => {
+it("记录写清楚换到了哪把和用了多少，清空前要确认", async () => {
   await open();
-  fireEvent.click(screen.getByRole("radio", { name: "用完再换" }));
-  await waitFor(() => expect(sent("save_settings")).toEqual([{ patch: { strategy: "drain" } }]));
-  fireEvent.click(screen.getByRole("button", { name: "运行中" }));
-  await waitFor(() => expect(sent("stop_server")).toHaveLength(1));
-});
-
-it("记录写清楚换到了哪把，清空前要确认", async () => {
-  await open();
-  fireEvent.click(screen.getByRole("radio", { name: "记录" }));
-  expect(await screen.findByText("智谱 主号 限流，换到 硅基流动 小号")).toBeInTheDocument();
-  expect(screen.getByText("请求有问题")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "清空" }));
+  tab("记录");
+  expect(await screen.findByText("备用 被限流，换到 小号")).toBeInTheDocument();
+  for (const text of ["8.6 万", "15.2 万", "186 万", "520 万", "1,340 万", "1,280", "约 410", "断开了", "8.0 秒"]) expect(screen.getByText(text)).toBeInTheDocument();
+  await click("清空记录");
   const ask = await screen.findByRole("alertdialog");
   fireEvent.click(within(ask).getByRole("button", { name: "清空" }));
   await waitFor(() => expect(sent("clear_records")).toHaveLength(1));
+});
+
+it("分享的数字和记录页一致；今天是 0 就显示累计；从没用过不能分享", async () => {
+  await open();
+  tab("记录");
+  await click("分享");
+  expect(await screen.findByRole("img", { name: "我今天用了 8.6 万 Token，累计 1,340 万 Token" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: "累计" }));
+  expect(screen.getByRole("img", { name: "我一共用了 1,340 万 Token，今天 8.6 万 Token" })).toBeInTheDocument();
+  await click("关闭");
+  data.tokens.today = 0;
+  await act(() => emit("changed"));
+  await click("分享");
+  expect(await screen.findByRole("img", { name: /我一共用了/ })).toBeInTheDocument();
+  await click("关闭");
+  data.tokens.all = 0;
+  await act(() => emit("changed"));
+  await waitFor(() => expect(button("分享")).toBeDisabled());
+  expect(screen.getByTitle("用过一次就能分享了")).toBeInTheDocument();
+});
+
+it("设置：换用法、关提醒；高级设置默认收起", async () => {
+  await open();
+  tab("设置");
+  expect(screen.queryByLabelText("端口")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "用完再换" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Key 快到期时提醒我" }));
+  fireEvent.change(screen.getByLabelText("外观"), { target: { value: "dark" } });
+  await waitFor(() => expect(sent("save_settings").map((a) => a.patch)).toEqual([{ strategy: "drain" }, { remindExpiry: false }, { theme: "dark" }]));
+  await click(/高级设置/);
+  expect(screen.getByLabelText("端口")).toHaveValue("8866");
+});
+
+it("关于页的链接用系统浏览器打开；Mac 菜单能直接翻到这一页", async () => {
+  await open();
+  await act(() => emit("go", "about"));
+  expect(await screen.findByText("版本 0.1.0")).toBeInTheDocument();
+  await click(/X（推特）/);
+  await waitFor(() => expect(sent("open_link")).toEqual([{ id: "x" }]));
+});
+
+it("托盘小窗显示状态，按钮能用", async () => {
+  render(<App tray />);
+  expect(await screen.findByText("智谱 GLM · 主号")).toBeInTheDocument();
+  for (const text of ["可用，剩 2 天", "4 分钟后回来", "已过期", "已关闭"]) expect(screen.getByText(text)).toBeInTheDocument();
+  await click("连接软件");
+  await click("打开大桥");
+  fireEvent.click(screen.getByRole("switch", { name: "运行" }));
+  await waitFor(() => expect(sent("stop_server")).toHaveLength(1));
+  expect(sent("go")).toEqual([{ page: "connect" }, { page: "home" }]);
+  document.documentElement.classList.remove("tray");
 });
 
 it("深色和英文按设置生效", async () => {
   await open();
   expect(document.documentElement).not.toHaveClass("dark");
   data.settings = { ...data.settings, theme: "dark", language: "en" };
-  await act(async () => useStore.setState({ data: structuredClone(data) }));
+  await act(() => emit("changed"));
+  expect(await screen.findByRole("heading", { name: "BigBridge" })).toBeInTheDocument();
   expect(document.documentElement).toHaveClass("dark");
   expect(document.documentElement.lang).toBe("en");
-  expect(screen.getByRole("heading", { name: "BigBridge" })).toBeInTheDocument();
+  expect(document.querySelector("header")!.parentElement!.textContent).not.toMatch(/休息|到期|可用/);
 });

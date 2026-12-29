@@ -88,12 +88,27 @@ export function daysLeft(e: Expiry, now = new Date()): number {
   return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
 }
 
+const WORDS = {
+  zh: { none: "没填有效期", never: "长期有效", gone: (d: string) => `${d} 已过期`, today: (t = "") => (t ? `今天 ${t} 到期` : "今天到期"), left: (d: string, n: number) => `${d} 到期，剩 ${n} 天` },
+  en: { none: "No expiry date", never: "Never expires", gone: (d: string) => `Expired ${d}`, today: (t = "") => (t ? `Expires today ${t}` : "Expires today"), left: (d: string, n: number) => `Expires ${d}, ${n} day${n > 1 ? "s" : ""} left` },
+};
+export type ExpiryTone = "normal" | "soon" | "expired";
+
 /** 界面文字和颜色。所有页面都用这一个函数，保证写法一样。 */
-export function expiryView(e: Validity, now = new Date()): { text: string; tone: "normal" | "soon" | "expired" } {
-  if (!e) return { text: "没填有效期", tone: "normal" };
-  if (e === "never") return { text: "长期有效", tone: "normal" };
-  if (isExpired(e, now)) return { text: `${e.date} 已过期`, tone: "expired" };
+export function expiryView(e: Validity, now = new Date(), lang: keyof typeof WORDS = "zh"): { text: string; tone: ExpiryTone } {
+  const w = WORDS[lang];
+  if (!e) return { text: w.none, tone: "normal" };
+  if (e === "never") return { text: w.never, tone: "normal" };
+  if (isExpired(e, now)) return { text: w.gone(e.date), tone: "expired" };
   const n = daysLeft(e, now);
-  if (n === 0) return { text: e.time ? `今天 ${e.time} 到期` : "今天到期", tone: "soon" };
-  return { text: `${e.date} 到期，剩 ${n} 天`, tone: n <= 7 ? "soon" : "normal" };
+  if (n === 0) return { text: w.today(e.time), tone: "soon" };
+  return { text: w.left(e.date, n), tone: n <= 7 ? "soon" : "normal" };
+}
+
+/** 存进数据库的写法：空 = 没填，never，2026-12-31，2026-12-31 18:00。 */
+export const saveText = (e: Validity) => (!e ? "" : e === "never" ? e : e.time ? `${e.date} ${e.time}` : e.date);
+export function fromText(s: string): Validity {
+  if (!s || s === "never") return s ? "never" : null;
+  const [date, time] = s.split(" ");
+  return time ? { date, time } : { date };
 }

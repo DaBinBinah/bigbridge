@@ -160,9 +160,11 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
       <Tile preset={p.preset} name={p.name} />
       <span className="ml-3.5 w-[320px] shrink pr-3">
         <span className="block truncate">{p.name}</span>
-        <span className="mt-0.5 block truncate text-xs text-sub">
-          {host(p.apiUrl)} · {t("keyCount", { n: p.keys.length })}
-          {warn && <span className="text-[#B45309] dark:text-rest"> · {warn}</span>}
+        {/* 域名太长时只截域名，几把 Key 和提醒一直看得到 */}
+        <span className="mt-0.5 flex text-xs whitespace-pre text-sub" title={host(p.apiUrl)}>
+          <span className="truncate">{host(p.apiUrl)}</span>
+          <span className="shrink-0"> · {t("keyCount", { n: p.keys.length })}</span>
+          {warn && <span className="shrink-0 text-[#B45309] dark:text-rest"> · {warn}</span>}
         </span>
       </span>
       <Status look={platformLook(p, now, t)} className="flex-1 shrink-0 basis-[180px] pl-2" />

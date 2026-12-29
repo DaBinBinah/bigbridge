@@ -14,6 +14,7 @@ use crate::store::records::{self, RequestRecord};
 use crate::store::keys::NewKey;
 use crate::store::pin::{self, Pin};
 use crate::store::{self, keys, model_list, DbPool};
+use crate::update;
 
 type Conn = r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>;
 
@@ -365,12 +366,43 @@ pub fn quit_app(handle: AppHandle) {
     handle.exit(0);
 }
 
+// ---------- 在线更新 ----------
+
+/// 设置页的“检查更新”。返回有没有新版本。
+#[tauri::command]
+pub async fn check_update(handle: AppHandle, app: State<'_, App>) -> AppResult<bool> {
+    app.check_update(update::builder(&handle)?).await
+}
+
+/// 点了“立即更新”或“再试一次”：只下载，不安装。
+#[tauri::command]
+pub async fn download_update(app: State<'_, App>) -> AppResult<()> {
+    app.download_update().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_update(app: State<App>) {
+    app.cancel_update();
+}
+
+/// 点了“重新打开大桥”：等请求结束，装好，再打开新版本。
+#[tauri::command]
+pub async fn install_update(handle: AppHandle, app: State<'_, App>) -> AppResult<()> {
+    if app.install_update(update::WAIT).await {
+        handle.restart();
+    }
+    Ok(())
+}
+
 /// 界面画好了再显示窗口，避免闪白。开机启动时不弹窗。
 #[tauri::command]
 pub fn window_ready(handle: AppHandle, window: tauri::WebviewWindow) {
+    // 数据库没打开：只显示那句提示，不显示空窗口
+    let Some(app) = handle.try_state::<App>() else { return };
     if window.label() == crate::window::POPUP {
         crate::window::show_popup(&handle);
-    } else if !std::env::args().any(|a| a == crate::window::HIDDEN_ARG) {
+    } else if crate::update::just_updated(&app) || !std::env::args().any(|a| a == crate::window::HIDDEN_ARG) {
         crate::window::show(&handle);
     }
 }

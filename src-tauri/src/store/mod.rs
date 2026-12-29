@@ -110,14 +110,39 @@ pub fn set_clock_offset(ms: i64) {
 /// 打开数据库（没有就新建）并升级到最新版本。
 pub fn open(file: &Path) -> AppResult<DbPool> {
     private_file(file)?;
+    upgrade(file, MIGRATIONS)?;
     let manager = SqliteConnectionManager::file(file).with_init(|c| {
         c.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
         )
     });
-    let pool = Pool::builder().max_size(8).min_idle(Some(1)).build(manager)?;
-    migrate(&mut *pool.get()?, MIGRATIONS)?;
-    Ok(pool)
+    Ok(Pool::builder().max_size(8).min_idle(Some(1)).build(manager)?)
+}
+
+fn version(c: &Connection) -> AppResult<usize> {
+    Ok(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize)
+}
+
+/// 数据表有变化时，先备份再升级；没升级成功就把备份放回去。
+fn upgrade(file: &Path, steps: &[&str]) -> AppResult<()> {
+    let mut c = Connection::open(file)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    let from = version(&c)?;
+    if from == 0 || from >= steps.len() {
+        // 新装的没有东西可备份；已经最新的不用动
+        return migrate(&mut c, steps);
+    }
+    let backup = file.with_extension("backup.db");
+    private_file(&backup)?;
+    c.backup("main", &backup, None)?;
+    if let Err(e) = migrate(&mut c, steps) {
+        tracing::error!("数据升级没成功，放回备份：{e}");
+        c.restore("main", &backup, None::<fn(rusqlite::backup::Progress)>)?;
+        return crate::error::msg("新版本没能升级你的数据，已经恢复成升级前的样子，Key 和设置都还在。请到官网重新下载安装。");
+    }
+    // 里面有 Key，用完就删，不多留一份
+    std::fs::remove_file(&backup)?;
+    Ok(())
 }
 
 /// Mac 和 Linux：数据库只让自己可读写。SQLite 的临时文件会沿用同样的权限。
@@ -146,7 +171,7 @@ pub fn together<T>(c: &Connection, f: impl FnOnce() -> AppResult<T>) -> AppResul
 }
 
 fn migrate(conn: &mut Connection, steps: &[&str]) -> AppResult<()> {
-    let from: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+    let from = version(conn)?;
     if from > steps.len() {
         return crate::error::msg("数据库来自更新版本的大桥，请先升级软件");
     }
@@ -199,6 +224,41 @@ mod tests {
         assert_eq!((p[0].model.as_str(), p[0].all_models()), ("333", vec!["333"]));
         assert_eq!((p[1].model.as_str(), p[1].all_models()), ("m1", vec!["m1", "m2"]));
         assert!(p.iter().all(|p| p.models_at == 0 && p.model_ok.is_empty() && p.model_note.is_none()));
+    }
+
+    /// 新版本要改数据表：成功就用新的，备份删掉；失败就和升级前一模一样。
+    #[test]
+    fn upgrade_backs_up_first_and_restores_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.db");
+        let backup = dir.path().join("a.backup.db");
+        let old = ["CREATE TABLE a(x)"];
+        let good = [old[0], "ALTER TABLE a ADD COLUMN y", "CREATE TABLE b(x)"];
+        let bad = [old[0], "ALTER TABLE a ADD COLUMN y; DELETE FROM a", "CREATE TABLE b(x); 错误"];
+        let look = || {
+            let c = Connection::open(&file).unwrap();
+            let rows: i64 = c.query_row("SELECT count(*) FROM a", [], |r| r.get(0)).unwrap();
+            let sql: String = c.query_row("SELECT group_concat(sql) FROM sqlite_master", [], |r| r.get(0)).unwrap();
+            (version(&c).unwrap(), rows, sql)
+        };
+        upgrade(&file, &old).unwrap();
+        Connection::open(&file).unwrap().execute_batch("PRAGMA journal_mode=WAL; INSERT INTO a VALUES('sk-1')").unwrap();
+        let before = look();
+        assert!(!backup.exists(), "新装的不用备份");
+        // 前一步已经改了表、删了数据，后一步才失败：也要全部恢复
+        let e = upgrade(&file, &bad).unwrap_err().to_string();
+        assert!(e.contains("已经恢复"), "{e}");
+        assert_eq!(look(), before);
+        assert!(backup.exists());
+        upgrade(&file, &good).unwrap();
+        assert_eq!((look().0, look().1), (3, 1));
+        assert!(!backup.exists(), "升级成功后不多留一份 Key");
+        // 已经最新：不再备份
+        upgrade(&file, &good).unwrap();
+        assert!(!backup.exists());
+        // 旧软件打不开新数据库，也不动它
+        assert!(upgrade(&file, &old).is_err());
+        assert_eq!(look().0, 3);
     }
 
     #[cfg(unix)]

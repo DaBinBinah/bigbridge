@@ -1,9 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
+import { ArrowDownToLine } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import logo from "@/assets/logo.svg";
 import { useModelNotes } from "@/components/Models";
-import { cn, Dot, Segmented } from "@/components/ui";
+import { UpdateDialog } from "@/components/UpdateDialog";
+import { Button, cn, Dot, Segmented } from "@/components/ui";
 import { api } from "@/lib/api";
 import { run, useData, useLive, useStore, useT } from "@/lib/store";
 import type { Page } from "@/lib/types";
@@ -66,11 +68,16 @@ const tabOf: Record<Page, Tab> = { home: "home", add: "home", connect: "home", r
 
 function Shell() {
   const t = useT();
-  const { status, platforms } = useData();
+  const { status, platforms, update } = useData();
   useModelNotes(platforms);
   const [page, setPage] = useState<Page>("home");
   const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  // 新版本撤回了：小窗跟着关，以后再有也不会自己弹出来
+  useEffect(() => {
+    if (!update) setUpdating(false);
+  }, [update]);
   // 托盘小窗和 Mac 菜单可以直接翻到某一页
   useEffect(() => {
     const off = listen<Page>("go", (e) => e.payload in tabOf && setPage(e.payload));
@@ -103,16 +110,24 @@ function Shell() {
             ]}
           />
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={toggle}
-          title={t(status.running ? "clickPause" : "clickStart")}
-          className="absolute top-3 right-5 flex h-[30px] items-center gap-[7px] text-xs text-sub hover:text-text"
-        >
-          <Dot tone={status.running ? "ok" : status.error ? "bad" : "off"} />
-          {t(status.running ? "running" : status.error ? "notStarted" : "paused")}
-        </button>
+        <div className="absolute top-3 right-5 flex h-[30px] items-center gap-3.5">
+          {update && (
+            <Button look="main" className="h-[26px] gap-1 px-2.5 font-semibold" onClick={() => setUpdating(true)}>
+              <ArrowDownToLine size={12} strokeWidth={2} />
+              {t("update")}
+            </Button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={toggle}
+            title={t(status.running ? "clickPause" : "clickStart")}
+            className="flex h-full items-center gap-[7px] text-xs text-sub hover:text-text"
+          >
+            <Dot tone={status.running ? "ok" : status.error ? "bad" : "off"} />
+            {t(status.running ? "running" : status.error ? "notStarted" : "paused")}
+          </button>
+        </div>
       </header>
       {adding && <Add first={first} onClose={home} onSaved={(isFirst) => setPage(isFirst ? "connect" : "home")} />}
       {page === "home" && !first && (
@@ -126,8 +141,9 @@ function Shell() {
       )}
       {page === "connect" && <Connect onClose={home} onRecords={() => setPage("records")} />}
       {page === "records" && <Records />}
-      {page === "settings" && <SettingsPage advanced={advanced} setAdvanced={setAdvanced} onAbout={() => setPage("about")} />}
+      {page === "settings" && <SettingsPage advanced={advanced} setAdvanced={setAdvanced} onAbout={() => setPage("about")} onUpdate={() => setUpdating(true)} />}
       {page === "about" && <About onClose={() => setPage("settings")} />}
+      {updating && update && <UpdateDialog u={update} onClose={() => setUpdating(false)} />}
     </div>
   );
 }

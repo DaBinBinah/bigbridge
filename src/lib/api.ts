@@ -44,6 +44,11 @@ export const api = {
   clearRecords: () => invoke<void>("clear_records"),
   copyImage: (pixels: Uint8Array) => invoke<void>("copy_image", pixels),
   saveImage: (png: Uint8Array) => invoke<boolean>("save_image", png),
+  /** 返回有没有新版本 */
+  checkUpdate: () => invoke<boolean>("check_update"),
+  downloadUpdate: () => invoke<void>("download_update"),
+  cancelUpdate: () => invoke<void>("cancel_update"),
+  installUpdate: () => invoke<void>("install_update"),
   openLink: (id: string) => invoke<void>("open_link", { id }),
   go: (page: Page) => invoke<void>("go", { page }),
   quit: () => invoke<void>("quit_app"),

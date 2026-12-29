@@ -328,6 +328,35 @@ const zh = {
   openApp: "打开大桥",
   quit: "退出",
 
+  update: "更新",
+  updateFound: "有新版本 {v}",
+  updateNow: "现在是 {v}",
+  updateSize: "，要下载 {s}",
+  updateNotes: "这次更新了",
+  updateKeep: "你的 Key 和设置都会保留。",
+  updateLater: "以后再说",
+  updateGo: "立即更新",
+  updating: "正在下载 {v}",
+  updatingHint: "下载时照常能用。下载完会问你要不要重新打开。",
+  updateReady: "更新好了",
+  updateReadySub: "重新打开就是 {v}",
+  updateReadyHint: "正在进行的请求会先等它结束，最多等 30 秒。",
+  updateReopen: "重新打开大桥",
+  updateWait: "等一下",
+  updateInstalling: "正在重新打开",
+  updateInstallingHint: "先等正在进行的请求结束，最多等 30 秒。",
+  updateFailed: "更新没成功",
+  updateStillOk: "现在的 {v} 照常能用",
+  updateRetry: "再试一次",
+  u_network: "网络断了或者连不上，没有下载完。",
+  u_signature: "下载的文件没有通过安全检查，所以没有安装。",
+  u_disk: "没能换掉旧版本。请确认大桥放在“应用程序”文件夹里，磁盘也没有满。",
+  u_other: "这次没有装上。再试一次还不行，就到官网重新下载。",
+  checkUpdate: "检查更新",
+  checking: "正在检查",
+  upToDate: "已经是最新版",
+  checkFailed: "没连上，稍后再试",
+
   loadFailed: "数据没有读出来：{e}",
 };
 
@@ -650,6 +679,35 @@ const en: Dict = {
   openApp: "Open BigBridge",
   quit: "Quit",
 
+  update: "Update",
+  updateFound: "Version {v} is available",
+  updateNow: "You have {v}",
+  updateSize: ", {s} to download",
+  updateNotes: "What's new",
+  updateKeep: "Your keys and settings are kept.",
+  updateLater: "Later",
+  updateGo: "Update now",
+  updating: "Downloading {v}",
+  updatingHint: "You can keep using BigBridge. We will ask before reopening.",
+  updateReady: "Update is ready",
+  updateReadySub: "Reopen to use {v}",
+  updateReadyHint: "Running requests finish first, 30 seconds at most.",
+  updateReopen: "Reopen BigBridge",
+  updateWait: "Not yet",
+  updateInstalling: "Reopening",
+  updateInstallingHint: "Waiting for running requests, 30 seconds at most.",
+  updateFailed: "Update did not work",
+  updateStillOk: "Your current {v} still works",
+  updateRetry: "Try again",
+  u_network: "The connection was lost, so the download did not finish.",
+  u_signature: "The file did not pass the safety check, so it was not installed.",
+  u_disk: "Could not replace the old version. Make sure BigBridge is in the Applications folder and the disk is not full.",
+  u_other: "It was not installed. If trying again does not help, download it from the website.",
+  checkUpdate: "Check for updates",
+  checking: "Checking",
+  upToDate: "You have the latest version",
+  checkFailed: "Could not connect, try again later",
+
   loadFailed: "Could not load data: {e}",
 };
 
@@ -664,8 +722,8 @@ export function translator(lang: Lang): T {
 }
 
 /** 失败原因代号 → 文字。认不出的代号原样显示。 */
-export function reasonText(t: T, code: string): string {
-  const key = `r_${code}`;
+export function reasonText(t: T, code: string, group: "r" | "u" = "r"): string {
+  const key = `${group}_${code}`;
   return key in zh ? t(key as TextKey) : code;
 }
 

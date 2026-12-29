@@ -42,6 +42,15 @@ impl ProxyHandle {
         self.close.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(2), self.join).await;
     }
+    /// 不再接新请求，等正在进行的回答说完；等太久就停掉。返回是不是都说完了。
+    pub async fn finish(mut self, wait: Duration) -> bool {
+        self.close.cancel();
+        let done = tokio::time::timeout(wait, &mut self.join).await.is_ok();
+        if !done {
+            self.stop().await;
+        }
+        done
+    }
     /// 换端口时用：不再接新请求，正在进行的回答让它说完。
     pub fn retire(self) {
         self.close.cancel();

@@ -1,7 +1,7 @@
 //! 软件运行时的状态：本地服务的开关，以及界面需要的全部数据。
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -18,6 +18,8 @@ pub struct App {
     pub st: Arc<ProxyState>,
     server: tokio::sync::Mutex<Option<ProxyHandle>>,
     status: Mutex<Status>,
+    /// 新版本：没有、等用户点、正在下载、下好了
+    pub update: Mutex<Option<crate::update::Job>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -82,11 +84,12 @@ pub struct Snapshot {
     address: String,
     local_key: String,
     version: &'static str,
+    update: Option<crate::update::View>,
 }
 
 impl App {
     pub fn new(st: Arc<ProxyState>) -> Self {
-        Self { st, server: Default::default(), status: Default::default() }
+        Self { st, server: Default::default(), status: Default::default(), update: Default::default() }
     }
 
     pub fn status(&self) -> Status {
@@ -126,6 +129,17 @@ impl App {
         let mut server = self.server.lock().await;
         if let Some(h) = server.take() {
             h.stop().await;
+        }
+        self.set_status(false, String::new());
+    }
+
+    /// 不再接新请求，等正在进行的说完（最多等这么久）再停。
+    pub async fn finish(&self, wait: Duration) {
+        let mut server = self.server.lock().await;
+        if let Some(h) = server.take() {
+            if !h.finish(wait).await {
+                tracing::warn!("等了 {} 秒还有请求没结束，先停掉了", wait.as_secs());
+            }
         }
         self.set_status(false, String::new());
     }
@@ -203,6 +217,7 @@ impl App {
             local_key: mask(&config::local_key(&c)?),
             settings,
             version: env!("CARGO_PKG_VERSION"),
+            update: self.update.lock().unwrap().as_ref().map(|j| j.view.clone()),
         })
     }
 }

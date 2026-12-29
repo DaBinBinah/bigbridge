@@ -4,11 +4,19 @@ import { toast } from "sonner";
 import logo from "@/assets/logo.svg";
 import { Button, Card, cn, Confirm, CopyButton, Input, Segmented, Select, Switch } from "@/components/ui";
 import { api } from "@/lib/api";
-import { run, useData, useT } from "@/lib/store";
+import { refresh, run, useData, useT } from "@/lib/store";
 
 const isMac = navigator.userAgent.includes("Mac");
 
-export function SettingsPage({ advanced, setAdvanced, onAbout }: { advanced: boolean; setAdvanced: (on: boolean) => void; onAbout: () => void }) {
+interface Props {
+  advanced: boolean;
+  setAdvanced: (on: boolean) => void;
+  onAbout: () => void;
+  /** 查到新版本，打开更新小窗 */
+  onUpdate: () => void;
+}
+
+export function SettingsPage({ advanced, setAdvanced, onAbout, onUpdate }: Props) {
   const t = useT();
   const { settings: s, localKey, version } = useData();
   const save = (patch: Partial<typeof s>) => run(() => api.saveSettings(patch));
@@ -110,12 +118,48 @@ export function SettingsPage({ advanced, setAdvanced, onAbout }: { advanced: boo
           )}
         </Card>
       </div>
-      <button type="button" onClick={onAbout} className="mx-5 mt-3 flex shrink-0 items-center gap-2 text-left text-xs text-sub hover:opacity-80">
+      <div className="mx-5 mt-3 flex shrink-0 items-center gap-2 text-xs text-sub">
         <img src={logo} alt="" className="size-[18px]" />
-        <span className="flex-1">大桥 BigBridge {version}</span>
-        <span className="text-link">{t("aboutApp")}</span>
-      </button>
+        大桥 BigBridge {version}
+        <CheckUpdate onFound={onUpdate} />
+        <button type="button" onClick={onAbout} className="ml-auto text-link hover:opacity-80">
+          {t("aboutApp")}
+        </button>
+      </div>
     </div>
+  );
+}
+
+/** 点了就查一次。结果显示几秒，再变回“检查更新”。 */
+function CheckUpdate({ onFound }: { onFound: () => void }) {
+  const t = useT();
+  const [state, setState] = useState<"checkUpdate" | "checking" | "upToDate" | "checkFailed">("checkUpdate");
+  useEffect(() => {
+    if (state !== "upToDate" && state !== "checkFailed") return;
+    const id = setTimeout(() => setState("checkUpdate"), 5000);
+    return () => clearTimeout(id);
+  }, [state]);
+  const check = async () => {
+    setState("checking");
+    try {
+      const found = await api.checkUpdate();
+      await refresh();
+      setState(found ? "checkUpdate" : "upToDate");
+      if (found) onFound();
+    } catch {
+      setState("checkFailed");
+    }
+  };
+  return (
+    <span role="status" className="ml-1">
+      {state === "checkUpdate" ? (
+        <button type="button" onClick={check} className="text-link hover:opacity-80">
+          {t(state)}
+        </button>
+      ) : (
+        t(state)
+      )}
+    </span>
   );
 }
 

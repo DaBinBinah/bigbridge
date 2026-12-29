@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
 import { reset } from "./lib/flow";
 import { useStore } from "./lib/store";
-import type { Outcome, Snapshot } from "./lib/types";
+import type { Outcome, Snapshot, Update } from "./lib/types";
 import { day, model, records, sample } from "./test/sample";
 
 const K1 = "sk-" + "a1B2c3D4".repeat(4);
@@ -20,6 +20,7 @@ let clip: string;
 let known: Record<string, string>;
 let addModel: (name: string) => string;
 let probe: (i: Probe) => Partial<Outcome>;
+let check: () => Promise<boolean>;
 
 const pass = (i: Probe): Outcome => ({ ok: true, apiUrl: i.apiUrl, format: "openai", model: i.models[0] ?? "qwen-plus", models: ["qwen-plus", "qwen-max"], missing: [], ms: 800, reason: "", detail: "" });
 const no = (reason: string, detail = ""): Partial<Outcome> => ({ ok: false, apiUrl: URL1, format: "openai", model: "", models: [], ms: 0, reason, detail });
@@ -32,6 +33,7 @@ beforeEach(() => {
   known = {};
   addModel = () => "ok";
   probe = pass;
+  check = async () => false;
   reset();
   useStore.setState({ data: null, error: "" });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -50,6 +52,7 @@ beforeEach(() => {
         data.platforms = sample(Date.now()).platforms;
         return { added: a.items.flatMap((i: any) => i.keys).length, duplicate: 0 };
       }
+      if (cmd === "check_update") return check();
       if (cmd === "fetch_models") return null;
       const p = data.platforms.find((x) => x.id === a?.platformId);
       if (cmd === "set_default_model") {
@@ -632,4 +635,100 @@ it("深色和英文按设置生效", async () => {
   expect(document.documentElement).toHaveClass("dark");
   expect(document.documentElement.lang).toBe("en");
   expect(document.querySelector("header")!.parentElement!.textContent).not.toMatch(/休息|到期|可用/);
+});
+
+// ---------- 在线更新 ----------
+
+const found: Update = { version: "0.2.0", notes: "- 模型列表全部显示，点一下就换\n- 可以自己加模型\n", size: 12_239_604, got: 0, phase: "found", reason: "" };
+const change = async (u: Partial<Update>) => {
+  data.update = { ...data.update!, ...u };
+  await act(() => emit("changed"));
+};
+
+it("没有新版本时不显示更新按钮；有了也只出现按钮，不弹窗", async () => {
+  await open();
+  expect(screen.queryByRole("button", { name: "更新" })).toBeNull();
+  data.update = found;
+  await act(() => emit("changed"));
+  expect(await screen.findByRole("button", { name: "更新" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sent("download_update")).toHaveLength(0);
+});
+
+it("更新小窗写清版本、大小和内容；以后再说只关小窗，按钮还在", async () => {
+  data.update = found;
+  await open();
+  await click("更新");
+  const box = within(await screen.findByRole("dialog"));
+  for (const text of ["有新版本 0.2.0", "现在是 0.1.0，要下载 12 MB", "模型列表全部显示，点一下就换", "可以自己加模型", "你的 Key 和设置都会保留。"]) {
+    expect(box.getByText(text)).toBeInTheDocument();
+  }
+  await click("以后再说");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(button("更新")).toBeInTheDocument();
+  expect(sent("download_update")).toHaveLength(0);
+  // 不知道大小就不写
+  await change({ size: null, notes: "" });
+  await click("更新");
+  expect(await screen.findByText("现在是 0.1.0")).toBeInTheDocument();
+  expect(screen.queryByText("这次更新了")).toBeNull();
+});
+
+it("下载有进度、能取消；失败写明原因；下好后由用户点才重新打开", async () => {
+  data.update = found;
+  await open();
+  await click("更新");
+  await click("立即更新");
+  expect(sent("download_update")).toHaveLength(1);
+  await change({ phase: "downloading", got: 7_400_000 });
+  expect(await screen.findByText("7.4 MB / 12 MB")).toBeInTheDocument();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "7400000");
+  await click("取消");
+  expect(sent("cancel_update")).toHaveLength(1);
+
+  await change({ phase: "failed", reason: "signature" });
+  expect(await screen.findByText("下载的文件没有通过安全检查，所以没有安装。")).toBeInTheDocument();
+  await click("再试一次");
+  expect(sent("download_update")).toHaveLength(2);
+
+  await change({ phase: "ready", reason: "" });
+  expect(await screen.findByText("更新好了")).toBeInTheDocument();
+  await click("等一下");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sent("install_update")).toHaveLength(0);
+  await click("更新");
+  await click("重新打开大桥");
+  expect(sent("install_update")).toHaveLength(1);
+  await change({ phase: "installing" });
+  await waitFor(() => expect(button("重新打开大桥")).toBeDisabled());
+});
+
+it("设置页检查更新：最新版、没连上写在旁边，有新版直接打开小窗", async () => {
+  await open();
+  tab("设置");
+  let answer = (_: boolean) => {};
+  check = () => new Promise((r) => (answer = r));
+  await click("检查更新");
+  expect(await screen.findByText("正在检查")).toBeInTheDocument();
+  answer(false);
+  expect(await screen.findByText("已经是最新版")).toBeInTheDocument();
+  cleanup();
+
+  fail.check_update = "查更新没成功：…";
+  await open();
+  tab("设置");
+  await click("检查更新");
+  expect(await screen.findByText("没连上，稍后再试")).toBeInTheDocument();
+  expect(screen.queryByText(/查更新没成功/)).toBeNull();
+  cleanup();
+
+  fail = {};
+  check = async () => {
+    data.update = found;
+    return true;
+  };
+  await open();
+  tab("设置");
+  await click("检查更新");
+  expect(await screen.findByText("有新版本 0.2.0")).toBeInTheDocument();
 });

@@ -84,6 +84,12 @@ curl http://127.0.0.1:8866/v1/chat/completions \
 
 回答已经开始往外发，就不会再换，免得内容重复。中途断了会明确报错。
 
+## 更新
+
+有新版本时，窗口右上角会出现蓝色的“更新”按钮，点了才下载，下好后点“重新打开大桥”就行。Key、设置和用量都会保留。也可以在“设置”最下面点“检查更新”。
+
+大桥只在打开后和之后每天各看一次有没有新版本，只取官网上的一个版本文件，不带任何你的数据。更新包有签名，验证不过不会安装。
+
 ## 数据和安全
 
 - 只监听本机 `127.0.0.1`，局域网里的其他电脑连不上。
@@ -114,6 +120,18 @@ pnpm check && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 打包好的文件在 `src-tauri/target/release/bundle/`（通用包在 `src-tauri/target/universal-apple-darwin/release/bundle/`）。Mac 上如果卡在做 `.dmg` 那一步，是终端没有控制“访达”的权限，改用 `CI=true pnpm tauri build` 就行，只是打开后的图标不排版。
+
+## 发布新版本
+
+1. 第一次发布前生成签名用的私钥（自己设密码）。它放在项目外面的 `~/bigbridge-key/`，请备份两份：**私钥或密码丢了，已经装好的用户就收不到更新了。**
+
+   ```bash
+   (umask 077; mkdir -p ~/bigbridge-key; ./node_modules/.bin/tauri signer generate -w ~/bigbridge-key/bigbridge.key)
+   ```
+
+2. 把 R2 的下载网址填进 `release.config.json`。
+3. 改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处一样），在 `docs/更新说明.md` 写上这次更新了什么。
+4. 运行 `npm run release`，文件都在 `release/`。要带上 Windows 安装包就用 `npm run release -- --win 安装包的位置`。脚本不会上传，照它最后列出的顺序传。
 
 ## 作者
 

@@ -78,6 +78,20 @@ export interface Snapshot {
   address: string;
   localKey: string;
   version: string;
+  update: Update | null;
+}
+
+/** 有新版本时才有 */
+export interface Update {
+  version: string;
+  /** 这次更新了什么，一行一条 */
+  notes: string;
+  /** 一共多少字节，不知道是 null */
+  size: number | null;
+  got: number;
+  phase: "found" | "downloading" | "ready" | "installing" | "failed";
+  /** 没成功的原因代号，文字是 i18n 里的 u_… */
+  reason: string;
 }
 
 export interface SwitchStep {

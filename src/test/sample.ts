@@ -88,6 +88,7 @@ export function sample(now: number): Snapshot {
     address: "http://127.0.0.1:8866/v1",
     localKey: "bb-4…c81f",
     version: "0.1.0",
+    update: null,
   };
 }
 

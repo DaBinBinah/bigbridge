@@ -9,12 +9,14 @@ mod secret;
 mod store;
 mod transform;
 mod tray;
+mod update;
 mod window;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::Notify;
 
 use app::App;
@@ -32,6 +34,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::Builder::new().args([window::HIDDEN_ARG]).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| Ok(setup(app.handle())?))
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
@@ -65,6 +68,10 @@ pub fn run() {
             commands::regenerate_local_key,
             commands::list_records,
             commands::clear_records,
+            commands::check_update,
+            commands::download_update,
+            commands::cancel_update,
+            commands::install_update,
             commands::copy_image,
             commands::save_image,
             commands::open_link,
@@ -91,7 +98,16 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let pool = store::open(&dir.join("bigbridge.db"))?;
+    let pool = match store::open(&dir.join("bigbridge.db")) {
+        Ok(p) => p,
+        Err(e) => {
+            // 说清楚原因再退出。这时还没有数据，窗口不会显示出来
+            tracing::error!("{e}");
+            let h = handle.clone();
+            handle.dialog().message(e.to_string()).title("大桥没有打开").kind(MessageDialogKind::Error).show(move |_| h.exit(1));
+            return Ok(());
+        }
+    };
 
     let bell = Arc::new(Notify::new());
     let ring = bell.clone();
@@ -137,6 +153,7 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    update::watch(handle.clone());
     Ok(())
 }
 

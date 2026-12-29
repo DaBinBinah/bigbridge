@@ -1,6 +1,6 @@
 {
   "name": "bigbridge",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "大桥 BigBridge：免费 AI 额度，大桥全接上。运行 npx bigbridge 下载并打开安装包（Mac 和 Windows）",
   "keywords": ["bigbridge", "大桥", "ai", "free-ai", "api-key", "openai", "claude", "desktop"],
   "homepage": "https://bigbridge.szb123.com",

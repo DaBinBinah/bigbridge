@@ -1,9 +1,9 @@
 {
   "base": "https://bigbridge-dl.szb123.com",
   "mac": {
-    "name": "BigBridge_0.1.3_universal.dmg",
+    "name": "BigBridge_0.1.4_universal.dmg",
     "size": "13.2 MB",
-    "sha256": "9862af86c448cba9c848bd805cf796326bf47740608b29a744702e8bea2dd81e"
+    "sha256": "0e35f497a5ec9cb96312932890a2170d0b9a77bc21ce35604122be328fc259cc"
   },
   "win": {
     "name": "BigBridge_0.1.1_x64-setup.exe",

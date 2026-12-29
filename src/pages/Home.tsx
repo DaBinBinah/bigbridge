@@ -38,7 +38,7 @@ export function Home({ goSettings }: { goSettings: () => void }) {
             <List platforms={d.platforms} now={now} onOpen={setOpenId} />
           </div>
           <div className="flex h-14 shrink-0 items-center justify-between pl-1.5">
-            <button type="button" className="flex items-center gap-1 text-main hover:opacity-75" onClick={() => setAdding(true)}>
+            <button type="button" className="-ml-0.5 flex items-center gap-1 text-main hover:opacity-75" onClick={() => setAdding(true)}>
               <Plus size={15} strokeWidth={1.8} />
               {t("addPlatform")}
             </button>
@@ -90,17 +90,17 @@ function AddressCard({ goSettings }: { goSettings: () => void }) {
     <div className="flex h-[58px] shrink-0 items-stretch rounded-card border border-line bg-card pr-4 pl-[17px]">
       <div className={cn(cell, "w-[272px]")}>
         <span className="text-xs text-sub">{t("address")}</span>
-        <span className="truncate select-text">{address}</span>
+        <span className="mt-0.5 truncate select-text">{address}</span>
       </div>
       <div className={cn(cell, "w-[90px]")}>
         <span className="text-xs text-sub">{t("modelName")}</span>
-        <span className="select-text">auto</span>
+        <span className="mt-0.5 select-text">auto</span>
       </div>
       <div className={cn(cell, "flex-1 pr-3")}>
         <span className="text-xs text-sub">{t("using")}</span>
-        <span className="truncate">{current ? `${current.platform} · ${current.keyLabel}` : t("noneUsable")}</span>
+        <span className="mt-0.5 truncate">{current ? `${current.platform} · ${current.keyLabel}` : t("noneUsable")}</span>
       </div>
-      <Button look="main" className="self-center" onClick={() => run(api.copyAddress, t("copied"))}>
+      <Button look="main" className="self-center px-[9px]" onClick={() => run(api.copyAddress, t("copied"))}>
         {t("copyAddress")}
       </Button>
     </div>
@@ -153,19 +153,19 @@ function Row({ p, index, now, onOpen }: { p: Platform; index: number; now: numbe
         aria-label={t("dragHint")}
         title={t("dragHint")}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-[31px] shrink-0 cursor-grab items-center justify-center text-sub/60"
+        className="flex h-full w-[31px] shrink-0 cursor-grab items-center justify-center text-sub/45"
       >
         <GripVertical size={16} />
       </button>
       <Tile preset={p.preset} name={p.name} />
       <span className="ml-3.5 w-[320px] shrink pr-3">
         <span className="block truncate">{p.name}</span>
-        <span className="block truncate text-xs text-sub">
+        <span className="mt-0.5 block truncate text-xs text-sub">
           {host(p.apiUrl)} · {t("keyCount", { n: p.keys.length })}
           {warn && <span className="text-[#B45309] dark:text-rest"> · {warn}</span>}
         </span>
       </span>
-      <Status look={platformLook(p, now, t)} className="flex-1 shrink-0 basis-[180px] pl-1" />
+      <Status look={platformLook(p, now, t)} className="flex-1 shrink-0 basis-[180px] pl-2" />
       <span className="flex items-center" onClick={(e) => e.stopPropagation()}>
         <Switch
           aria-label={t("togglePlatform", { name: p.name })}
